@@ -1,0 +1,363 @@
+// src/server/tftp_server.c
+#include <stdio.h> // Inclut la bibliothèque standard pour les entrées/sorties (gestion de fichiers, printf).
+#include <string.h> // Inclut la bibliothèque pour la manipulation des chaînes de caractères (strlen, memcpy).
+#include <errno.h> // Inclut la bibliothèque pour la gestion des numéros d'erreur système (errno).
+#include <unistd.h> // Inclut la bibliothèque pour les appels système de type UNIX (close).
+#include <stdlib.h> // Inclut la bibliothèque standard pour diverses fonctions utilitaires (atoi, exit).
+
+#include <sys/socket.h> // Inclut les définitions nécessaires pour la programmation de sockets.
+#include <netinet/in.h> // Inclut les définitions pour les protocoles Internet (structures sockaddr_in).
+#include <arpa/inet.h> // Inclut les définitions pour les opérations sur les adresses IP (inet_ntoa).
+
+#include "tftp.h" // Inclut les définitions spécifiques au protocole TFTP (opcodes, structures).
+#include "net.h" // Inclut les fonctions utilitaires réseau personnalisées.
+
+// Compare si deux adresses de client (IP et port) sont identiques.
+static int same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b)
+{
+    return a->sin_family == b->sin_family && // Vérifie si la famille d'adresses est la même.
+           a->sin_port == b->sin_port && // Vérifie si le port est le même.
+           a->sin_addr.s_addr == b->sin_addr.s_addr; // Vérifie si l'adresse IP est la même.
+}
+
+// Envoie un paquet de données via une socket UDP.
+static int send_pkt(int sock, const struct sockaddr_in *dst, const uint8_t *buf, size_t len)
+{
+    // Utilise sendto pour envoyer les données 'buf' de longueur 'len' à l'adresse 'dst'.
+    ssize_t s = sendto(sock, buf, len, 0, (const struct sockaddr*)dst, sizeof(*dst));
+    // Retourne 0 si la taille envoyée correspond à la taille attendue, sinon -1.
+    return (s == (ssize_t)len) ? 0 : -1;
+}
+
+// Construit et envoie un paquet d'erreur TFTP.
+static void send_error(int sock, const struct sockaddr_in *dst, tftp_errcode_t code, const char *msg)
+{
+    uint8_t epkt[256]; // Définit un buffer pour le paquet d'erreur.
+    // Construit le paquet d'erreur dans le buffer 'epkt'.
+    int elen = tftp_build_error(epkt, sizeof(epkt), code, msg);
+    // Si le paquet a été construit avec succès (longueur > 0), l'envoie.
+    if (elen > 0) (void)send_pkt(sock, dst, epkt, (size_t)elen);
+}
+
+// Construit le chemin complet d'un fichier en combinant un répertoire racine et un nom de fichier.
+static int build_path(char *out, size_t out_len, const char *root, const char *filename)
+{
+    // commentaire de base
+    // évite d'avoir un double slash "//" si le répertoire racine se termine déjà par '/'.
+    if (!out || !root || !filename) return -1; // Vérifie que les pointeurs ne sont pas nuls.
+
+    size_t rl = strlen(root); // Calcule la longueur du chemin racine.
+    if (rl > 0 && root[rl - 1] == '/') // Si la racine se termine déjà par un '/'.
+        return (snprintf(out, out_len, "%s%s", root, filename) < (int)out_len) ? 0 : -1; // Concatène directement.
+    else // Sinon, ajoute un '/'.
+        return (snprintf(out, out_len, "%s/%s", root, filename) < (int)out_len) ? 0 : -1; // Concatène avec un '/'.
+}
+
+// Gère une requête de lecture (RRQ) d'un client.
+static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename)
+{
+    char path[1024]; // Buffer pour stocker le chemin complet du fichier.
+    if (build_path(path, sizeof(path), cfg->root_dir, filename) < 0) { // Construit le chemin.
+        send_error(sess_sock, client, TFTP_ERR_UNDEF, "Path too long"); // Envoie une erreur si le chemin est trop long.
+        return -1; // Retourne une erreur.
+    }
+
+    FILE *f = fopen(path, "rb");//ouvre le fichier en mode lecture binaire ("read binary").
+    if (!f) { // Si l'ouverture du fichier échoue.
+        if(errno == EACCES){ // Si l'erreur est une violation d'accès.
+          send_error(sess_sock, client, TFTP_ERR_ACCESS_VIOLATION, "Cannot read file"); // Envoie erreur de violation d'accès.
+        } else { // Pour toute autre erreur.
+          send_error(sess_sock, client, TFTP_ERR_FILE_NOT_FOUND, "File not found"); // Envoie erreur de fichier non trouvé.
+        }
+        return -1; // Retourne une erreur.
+    }
+
+    uint16_t block = 1; // Initialise le numéro de bloc à 1.
+    int retries = 0; // Initialise le compteur de tentatives de retransmission.
+
+    uint8_t last_data[4 + TFTP_BLOCK_SIZE]; // Buffer pour stocker le dernier paquet de données envoyé.
+    size_t last_len = 0; // Variable pour stocker la taille du dernier paquet de données.
+
+    while (1) { // Boucle infinie pour envoyer les blocs du fichier.
+        // lire un bloc de données depuis le fichier.
+        uint8_t data[TFTP_BLOCK_SIZE]; // Buffer pour lire les données du fichier.
+        size_t rd = fread(data, 1, TFTP_BLOCK_SIZE, f); // Lit jusqu'à 512 octets du fichier.
+        if (ferror(f)) { // Si une erreur de lecture de fichier se produit.
+            fclose(f); // Ferme le fichier.
+            send_error(sess_sock, client, TFTP_ERR_UNDEF, "Read error"); // Envoie une erreur de lecture.
+            return -1; // Retourne une erreur.
+        }
+
+        // construire le paquet DATA.
+        int dlen = tftp_build_data(last_data, sizeof(last_data), block, data, rd); // Construit le paquet DATA.
+        if (dlen < 0) { // Si la construction du paquet échoue.
+            fclose(f); // Ferme le fichier.
+            send_error(sess_sock, client, TFTP_ERR_UNDEF, "Build DATA failed"); // Envoie une erreur de construction.
+            return -1; // Retourne une erreur.
+        }
+        last_len = (size_t)dlen; // Met à jour la taille du dernier paquet envoyé.
+
+        // envoyer le paquet DATA.
+        if (send_pkt(sess_sock, client, last_data, last_len) < 0) { // Envoie le paquet DATA.
+            fclose(f); // Ferme le fichier en cas d'échec de l'envoi.
+            return -1; // Retourne une erreur.
+        }
+
+        // attendre l'ACK pour le bloc envoyé.
+        while (1) { // Boucle pour attendre l'ACK.
+            uint8_t rbuf[600]; // Buffer pour recevoir le paquet ACK.
+            struct sockaddr_in from; // Structure pour stocker l'adresse de l'expéditeur.
+            socklen_t fromlen = sizeof(from); // Taille de la structure d'adresse.
+
+            ssize_t n = recvfrom(sess_sock, rbuf, sizeof(rbuf), 0, (struct sockaddr*)&from, &fromlen); // Reçoit un paquet.
+            if (n < 0) { // Si la réception échoue.
+                if (errno == EAGAIN || errno == EWOULDBLOCK) { // Si c'est un timeout.
+                    retries++; // Incrémente le compteur de tentatives.
+                    if (retries > cfg->max_retries) { // Si le nombre maximum de tentatives est dépassé.
+                        fclose(f); // Ferme le fichier.
+                        return -1; // Abandonne la transmission.
+                    }
+                    (void)send_pkt(sess_sock, client, last_data, last_len); // Retransmet le dernier paquet DATA.
+                    continue; // Recommence la boucle d'attente.
+                }
+                fclose(f); // Ferme le fichier en cas d'autre erreur.
+                return -1; // Retourne une erreur.
+            }
+
+            // Si un paquet est reçu d'un autre client (TID inconnu).
+            if (!same_peer(&from, client)) {
+                send_error(sess_sock, &from, TFTP_ERR_UNKNOWN_TID, "Unknown transfer ID"); // Envoie une erreur de TID inconnu.
+                continue; // Ignore le paquet et continue d'attendre.
+            }
+
+            tftp_packet_view_t pv; // Structure pour l'analyse du paquet.
+            if (tftp_parse_packet(rbuf, (size_t)n, &pv) < 0) continue; // Analyse le paquet, ignore si invalide.
+
+            if (pv.opcode == TFTP_OP_ERROR) { // Si le client envoie un paquet d'erreur.
+                fclose(f); // Ferme le fichier.
+                return -1; // Termine la session.
+            }
+
+            if (pv.opcode != TFTP_OP_ACK) continue; // Si le paquet n'est pas un ACK, l'ignore.
+
+            if (pv.block == block) { // Si c'est l'ACK pour le bloc attendu.
+                retries = 0; // Réinitialise le compteur de tentatives.
+                break; // Sort de la boucle d'attente d'ACK et passe au bloc suivant.
+            }
+
+            // Si c'est un ACK dupliqué pour un bloc précédent, il est simplement ignoré.
+        }
+
+        // Si le dernier bloc lu était plus petit que 512 octets, c'est la fin du fichier.
+        if (rd < TFTP_BLOCK_SIZE) {
+            fclose(f); // Ferme le fichier.
+            return 0; // Le transfert est terminé avec succès.
+        }
+
+        block++; // Incrémente le numéro de bloc pour le prochain envoi.
+    }
+}
+
+// Gère une requête d'écriture (WRQ) d'un client.
+static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename)
+{
+    char path[1024]; // Buffer pour stocker le chemin complet du fichier.
+    if (build_path(path, sizeof(path), cfg->root_dir, filename) < 0) { // Construit le chemin.
+        send_error(sess_sock, client, TFTP_ERR_UNDEF, "Path too long"); // Envoie une erreur si le chemin est trop long.
+        return -1; // Retourne une erreur.
+    }
+
+    // Le code commenté ci-dessous vérifie si le fichier existe déjà.
+    // FILE *test = fopen(path, "rb");
+    // if (test) {
+    //     fclose(test);
+    //     send_error(sess_sock, client, TFTP_ERR_FILE_EXISTS, "File already exists");
+    //     return -1;
+    // }
+
+    FILE *f = fopen(path, "wb"); // Ouvre le fichier en mode écriture binaire ("write binary").
+    if (!f) { // Si l'ouverture échoue.
+        send_error(sess_sock, client, TFTP_ERR_ACCESS_VIOLATION, "Cannot write file"); // Envoie une erreur de violation d'accès.
+        return -1; // Retourne une erreur.
+    }
+
+    // envoyer l'ACK initial (ACK 0) pour démarrer le transfert.
+    uint8_t last_ack[4]; // Buffer pour le paquet ACK.
+    int alen = tftp_build_ack(last_ack, sizeof(last_ack), 0); // Construit l'ACK 0.
+    if (alen < 0) { // Si la construction de l'ACK échoue.
+        fclose(f); // Ferme le fichier.
+        return -1; // Retourne une erreur.
+    }
+    size_t last_len = (size_t)alen; // Stocke la longueur de l'ACK.
+    (void)send_pkt(sess_sock, client, last_ack, last_len); // Envoie l'ACK 0.
+	  printf("ACK envoyé\n"); // Affiche un message de débogage.
+    uint16_t expected = 1; // Le premier bloc de données attendu est le numéro 1.
+    int block_received = 0; // Compteur pour le nombre de blocs de données reçus.
+    int retries = 0; // Initialise le compteur de tentatives de retransmission.
+
+    while (1) { // Boucle infinie pour recevoir les blocs de données.
+        uint8_t rbuf[4 + TFTP_BLOCK_SIZE]; // Buffer pour recevoir le paquet DATA.
+        struct sockaddr_in from; // Structure pour stocker l'adresse de l'expéditeur.
+        socklen_t fromlen = sizeof(from); // Taille de la structure d'adresse.
+
+        ssize_t n = recvfrom(sess_sock, rbuf, sizeof(rbuf), 0, (struct sockaddr*)&from, &fromlen); // Reçoit un paquet.
+        if (n < 0) { // Si la réception échoue.
+            if (errno == EAGAIN || errno == EWOULDBLOCK) { // Si c'est un timeout.
+                retries++; // Incrémente le compteur de tentatives.
+                if (retries > cfg->max_retries) { // Si le nombre max de tentatives est atteint.
+                    fclose(f); // Ferme le fichier.
+                    return -1; // Abandonne la transmission.
+                }
+                (void)send_pkt(sess_sock, client, last_ack, last_len); // Retransmet le dernier ACK.
+                continue; // Recommence la boucle d'attente.
+            }
+            fclose(f); // Ferme le fichier en cas d'autre erreur.
+            return -1; // Retourne une erreur.
+        }
+        if (!same_peer(&from, client)) { // Si le paquet vient d'un autre client.
+            printf("Unknown transfer ID\n"); // Affiche un message de débogage.
+            send_error(sess_sock, &from, TFTP_ERR_UNKNOWN_TID, "Unknown transfer ID"); // Envoie une erreur de TID inconnu.
+            continue; // Ignore le paquet.
+        }
+
+        tftp_packet_view_t pv; // Structure pour l'analyse du paquet.
+        if (tftp_parse_packet(rbuf, (size_t)n, &pv) < 0) continue; // Analyse le paquet, ignore si invalide.
+	        printf("Bloc %d reçu\n", pv.block); // Affiche un message de débogage.
+
+        if (pv.opcode == TFTP_OP_ERROR) { // Si le client envoie une erreur.
+            fclose(f); // Ferme le fichier.
+            return -1; // Termine la session.
+        }
+
+        if (pv.opcode != TFTP_OP_DATA) continue; // Si ce n'est pas un paquet DATA, l'ignore.
+
+        
+
+        if (pv.block == expected) { // Si c'est le bloc de données attendu.
+            //int data_size = n - 4;
+            if (block_received > 65335){ // Vérifie si le fichier n'est pas trop volumineux.
+                fclose(f); // Ferme le fichier.
+                send_error(sess_sock, client, TFTP_ERR_ILLEGAL_OP, "File too big (max 32MB)"); // Envoie une erreur de fichier trop grand.
+                remove(path); // Supprime le fichier partiel.
+                return -1; // Retourne une erreur.
+            }
+
+            // écrire les données dans le fichier.
+
+            if (pv.data_len > 0) { // S'il y a des données à écrire.
+                size_t w = fwrite(pv.data, 1, pv.data_len, f); // Écrit les données dans le fichier.
+                if (w != pv.data_len) { // Si l'écriture échoue (disque plein, etc.).
+                    fclose(f); // Ferme le fichier.
+                    send_error(sess_sock, client, TFTP_ERR_DISK_FULL, "Write failed"); // Envoie une erreur de disque plein.
+                    return -1; // Retourne une erreur.
+                }
+            }
+
+            // Envoie l'ACK pour le bloc reçu.
+            int ackn = tftp_build_ack(last_ack, sizeof(last_ack), pv.block); // Construit l'ACK.
+            if (ackn < 0) { fclose(f); return -1; } // Gère l'échec de construction de l'ACK.
+            last_len = (size_t)ackn; // Met à jour la taille du dernier ACK.
+
+            (void)send_pkt(sess_sock, client, last_ack, last_len); // Envoie l'ACK.
+	          printf("ACK %d envoyé\n", pv.block); // Affiche un message de débogage.
+            retries = 0; // Réinitialise les tentatives.
+            expected++; // Incrémente le numéro du bloc attendu.
+            block_received++; // Incrémente le compteur de blocs reçus.
+
+            // Si le dernier paquet DATA contenait moins de 512 octets, c'est la fin du transfert.
+            if (pv.data_len < TFTP_BLOCK_SIZE) {
+                fclose(f); // Ferme le fichier.
+                return 0; // Transfert terminé avec succès.
+            }
+        }
+        else if (pv.block == (uint16_t)(expected - 1)) { // Si c'est un paquet DATA dupliqué.
+            // Renvoie simplement le dernier ACK pour re-confirmer.
+            (void)send_pkt(sess_sock, client, last_ack, last_len);
+        }
+        // sinon, c'est un bloc inattendu (ni celui attendu, ni le précédent), donc on l'ignore.
+    }
+}
+
+// Boucle principale du serveur qui attend les connexions entrantes.
+int tftp_server_run(const tftp_server_cfg_t *cfg)
+{
+    if (!cfg || cfg->sockfd < 0 || !cfg->root_dir) return -1; // Vérifie la validité de la configuration.
+
+    while (1) { // Boucle infinie pour écouter les nouvelles requêtes.
+        uint8_t buf[600]; // Buffer pour recevoir la requête initiale (RRQ/WRQ).
+        struct sockaddr_in client; // Structure pour stocker l'adresse du client qui envoie la requête.
+        socklen_t clen = sizeof(client); // Taille de la structure d'adresse.
+
+        ssize_t n = recvfrom(cfg->sockfd, buf, sizeof(buf), 0, (struct sockaddr*)&client, &clen); // Attend une requête.
+        if (n < 0) { // Si la réception échoue.
+            // Si c'est un timeout sur la socket d'écoute, continue simplement d'écouter.
+            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            // Pour toute autre erreur, la boucle s'arrête.
+            //perror("recvfrom(listen)");
+            return -1; // Retourne une erreur.
+        }
+
+        tftp_packet_view_t pv; // Structure pour analyser le paquet reçu.
+        if (tftp_parse_packet(buf, (size_t)n, &pv) < 0) { // Analyse le paquet.
+            // Si le paquet est invalide, envoie une erreur au client depuis la socket d'écoute.
+            send_error(cfg->sockfd, &client, TFTP_ERR_ILLEGAL_OP, "Illegal TFTP operation");
+            continue; // Continue à écouter.
+        }
+
+        // Vérifie si le mode de transfert est supporté (seul "octet" l'est).
+        if (!tftp_mode_is_supported(pv.mode)) {
+            send_error(cfg->sockfd, &client, TFTP_ERR_ILLEGAL_OP, "Only octet mode supported");
+            continue; // Ignore la requête.
+        }
+
+        // Vérifie si le nom de fichier est "sûr" (ne contient pas ".." par exemple).
+        if (!tftp_filename_is_safe(pv.filename)) {
+            send_error(cfg->sockfd, &client, TFTP_ERR_ACCESS_VIOLATION, "Unsafe filename");
+            continue; // Ignore la requête.
+        }
+
+        // Crée une nouvelle socket pour la session de transfert (TID du serveur).
+        int sess = net_udp_socket();
+        if (sess < 0) { // Si la création échoue.
+            perror("socket(session)"); // Affiche une erreur système.
+            continue; // Continue à écouter sur la socket principale.
+        }
+
+        // Définit un timeout de réception pour la socket de session.
+        if (net_set_recv_timeout_ms(sess, cfg->timeout_ms) < 0) {
+            perror("setsockopt(session)"); // Affiche une erreur système.
+            close(sess); // Ferme la socket de session.
+            continue; // Continue à écouter.
+        }
+
+        // Lie la socket de session à un port éphémère (port 0).
+        struct sockaddr_in any = {0}; // Initialise la structure d'adresse.
+        any.sin_family = AF_INET; // Définit la famille d'adresses.
+        any.sin_addr.s_addr = htonl(INADDR_ANY); // Lie à toutes les interfaces locales.
+        any.sin_port = htons(0); // Le système choisira un port libre.
+
+        if (bind(sess, (struct sockaddr*)&any, sizeof(any)) < 0) { // Lie la socket.
+            perror("bind(session)"); // Affiche une erreur système.
+            close(sess); // Ferme la socket de session.
+            continue; // Continue à écouter.
+        }
+
+        // Aiguille la requête vers la fonction appropriée (RRQ ou WRQ).
+        if (pv.opcode == TFTP_OP_RRQ) {
+            (void)serve_rrq(cfg, sess, &client, pv.filename); // Gère la requête de lecture.
+        }
+        else if (pv.opcode == TFTP_OP_WRQ) {
+        	  printf("WRQ reçu\n"); // Affiche un message de débogage.
+            (void)serve_wrq(cfg, sess, &client, pv.filename); // Gère la requête d'écriture.
+        }
+        else {
+            // Pour tout autre type de paquet, envoie une erreur d'opération illégale.
+            send_error(sess, &client, TFTP_ERR_ILLEGAL_OP, "Unsupported operation");
+        }
+
+        close(sess); // Ferme la socket de session à la fin du transfert.
+    }
+
+    // Ce code n'est jamais atteint car la boucle est infinie, mais assure la conformité de la fonction.
+    return 0;
+}
