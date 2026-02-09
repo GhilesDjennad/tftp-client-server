@@ -1,5 +1,9 @@
+#define _XOPEN_SOURCE 600
+#define _POSIX_C_SOURCE 200809L
+
 // Inclure la bibliothèque de manipulation de chaînes de caractères pour les fonctions comme strcasecmp, strstr, strchr.
 #include <string.h>
+#include <strings.h>
 // Inclure la bibliothèque pour les types booléens (true, false).
 #include <stdbool.h>
 // Inclure le fichier d'en-tête pour les définitions du protocole TFTP.

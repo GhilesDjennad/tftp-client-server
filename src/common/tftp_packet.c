@@ -1,3 +1,6 @@
+#define _XOPEN_SOURCE 600
+#define _POSIX_C_SOURCE 200809L
+
 /**
  * @file tftp_packet.c
  * @brief Ce fichier contient les fonctions pour construire (packer) et analyser (unpacker) les paquets TFTP.
@@ -8,6 +11,7 @@
 
 #include "tftp.h"      // Contient les définitions des structures et constantes TFTP
 #include <string.h>    // Pour les fonctions de manipulation de chaînes (memcpy, strnlen)
+#include <strings.h> 
 #include <arpa/inet.h> // Pour htons (host to network short) et ntohs (network to host short)
 
 /* ---------- Helpers (fonctions utilitaires internes) ---------- */

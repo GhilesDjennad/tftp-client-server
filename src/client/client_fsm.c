@@ -1,3 +1,5 @@
+#define _XOPEN_SOURCE 600
+
 // Inclure la bibliothèque d'entrée/sortie standard pour les fonctions comme printf.
 #include <stdio.h>
 // Inclure la bibliothèque de manipulation de chaînes de caractères pour les fonctions comme strcmp.

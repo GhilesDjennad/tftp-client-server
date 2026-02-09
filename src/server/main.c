@@ -7,6 +7,8 @@
  * de la boucle principale du serveur.
  */
 
+#define _XOPEN_SOURCE 600
+
 #include <stdio.h>     // Pour les fonctions d'entrée/sortie standard (printf, fprintf)
 #include <stdlib.h>    // Pour les fonctions utilitaires (atoi, exit)
 #include <string.h>    // Pour les fonctions de manipulation de chaînes

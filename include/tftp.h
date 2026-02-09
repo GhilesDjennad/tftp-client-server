@@ -7,6 +7,8 @@
 #include <stdint.h> /* Pour les types d'entiers de largeur fixe (ex: uint16_t, uint8_t). */
 #include <stddef.h> /* Pour les définitions de types courants (ex: size_t). */
 #include <stdbool.h> /* Pour le type booléen (true/false). */
+#include <pthread.h> /* Pour les primitives de synchronisation (rwlock) utilisées dans la gestion des fichiers. */
+#include <netinet/in.h> /* Pour struct sockaddr_in */
 
 #define TFTP_PORT               69 /* Définit le port UDP standard pour les requêtes TFTP (initiales). */
 #define TFTP_BLOCK_SIZE         512 /* Définit la taille standard d'un bloc de données TFTP en octets. */
@@ -42,7 +44,6 @@ typedef enum {
     TFTP_ERR_NO_SUCH_USER     = 7  /* Aucun utilisateur de ce type (obsolète dans la RFC, mais conservé). */
 } tftp_errcode_t; /* Définit un type pour les codes d'erreur TFTP. */
 
-/*---------------------------------------------------------------------------------------------------------------------*/
 /* Structure pour visualiser un paquet TFTP analysé (unpack). */
 typedef struct {
 
@@ -122,6 +123,26 @@ typedef struct {
     const char *root_dir;       /* Le répertoire racine où le serveur stocke les fichiers. */
 } tftp_server_cfg_t; /* Définit un type pour la configuration du serveur TFTP. */
 
+/* --------- ---------- ---------- ---------- ---------- */
+
+/* Structure pour passer les arguments au thread de gestion du client */
+typedef struct {
+    int sess_sock;
+    struct sockaddr_in client_addr;
+    socklen_t client_len;
+    tftp_packet_view_t request;
+    const tftp_server_cfg_t *cfg;     
+} tftp_client_thread_args_t;
+
+/* Structure pour gérer les rwlock par fichier (liste chaînée) */
+typedef struct tftp_file_lock_entry {
+    char filename[TFTP_MAX_FILENAME];
+    pthread_rwlock_t rwlock;
+    struct tftp_file_lock_entry *next;
+} tftp_file_lock_entry_t;
+
+/* ---------- ---------- ---------- ---------- ---------- */
+
 /* Fonction qui démarre la boucle principale du serveur TFTP. */
 int tftp_server_run(const tftp_server_cfg_t *cfg); /* Prend la configuration du serveur. */
 
@@ -134,5 +155,12 @@ bool tftp_mode_is_supported(const char *mode); /* Vérifie si le mode de transfe
 
 /* Fonction d'aide à la sécurité : vérifie que le nom de fichier est sûr. */
 bool tftp_filename_is_safe(const char *filename); /* Refuse les chemins relatifs (ex: ".."), les chemins absolus, etc., pour éviter les failles de sécurité. */
+
+/* ---------- ---------- ---------- ---------- ---------- */
+
+/* Fonction pour obtenir le rwlock associé à un fichier (gestion multithreading) */
+pthread_rwlock_t* tftp_get_file_lock(const char *filename);
+
+/* ---------- ---------- ---------- ---------- ---------- */
 
 #endif

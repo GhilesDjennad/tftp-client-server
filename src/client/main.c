@@ -1,3 +1,5 @@
+#define _XOPEN_SOURCE 600
+
 // Inclure la bibliothèque d'entrée/sortie standard pour les fonctions comme fprintf.
 #include <stdio.h>
 // Inclure la bibliothèque standard pour les fonctions comme exit, atoi.
