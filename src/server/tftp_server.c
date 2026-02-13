@@ -112,7 +112,27 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         send_error(sess_sock, client, TFTP_ERR_UNDEF, "Internal error");
         return -1;
     }
-    pthread_rwlock_rdlock(file_lock);
+
+    int rc = pthread_rwlock_tryrdlock(file_lock);
+    if (rc == EBUSY) {
+        printf("[RRQ] attente: fichier '%s' verrouillé en écriture, thread %lu attend...\n",
+            filename, (unsigned long)pthread_self());
+        fflush(stdout);
+
+        rc = pthread_rwlock_rdlock(file_lock);
+    }
+
+    if (rc != 0) {
+        errno = rc;
+        perror("pthread_rwlock_rdlock");
+        send_error(sess_sock, client, TFTP_ERR_UNDEF, "Lock failed");
+        return -1;
+    }
+
+    printf("[RRQ] verrou lecture acquis: fichier '%s' thread %lu\n",
+        filename, (unsigned long)pthread_self());
+    fflush(stdout);
+
     /* ---------- ---------- ---------- ---------- */
 
     FILE *f = fopen(path, "rb");//ouvre le fichier en mode lecture binaire ("read binary").
@@ -275,7 +295,27 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         send_error(sess_sock, client, TFTP_ERR_UNDEF, "Internal error");
         return -1;
     }
-    pthread_rwlock_wrlock(file_lock);
+
+    int rc = pthread_rwlock_trywrlock(file_lock);
+    if (rc == EBUSY) {
+        printf("[WRQ] attente: fichier '%s' est déjà verrouillé, thread %lu attend...\n",
+            filename, (unsigned long)pthread_self());
+        fflush(stdout);
+
+        rc = pthread_rwlock_wrlock(file_lock); 
+    }
+
+    if (rc != 0) {
+        errno = rc;
+        perror("pthread_rwlock_wrlock");
+        send_error(sess_sock, client, TFTP_ERR_UNDEF, "Lock failed");
+        return -1;
+    }
+
+    printf("[WRQ] verrou acquis: fichier '%s' thread %lu\n",
+        filename, (unsigned long)pthread_self());
+    fflush(stdout);
+
     /* ---------- ---------- ---------- ----------*/
 
     // Le code commenté ci-dessous vérifie si le fichier existe déjà.

@@ -127,18 +127,18 @@ typedef struct {
 
 /* Structure pour passer les arguments au thread de gestion du client */
 typedef struct {
-    int sess_sock;
-    struct sockaddr_in client_addr;
-    socklen_t client_len;
-    tftp_packet_view_t request;
-    const tftp_server_cfg_t *cfg;     
-} tftp_client_thread_args_t;
+    int sess_sock; /* La socket de session dédiée à ce client. */
+    struct sockaddr_in client_addr; /* L'adresse du client. */
+    socklen_t client_len; /* La taille de la structure d'adresse du client. */
+    tftp_packet_view_t request; /* La requête initiale. */
+    const tftp_server_cfg_t *cfg; /* Pointeur vers la configuration du serveur. */  
+} tftp_client_thread_args_t; 
 
 /* Structure pour gérer les rwlock par fichier (liste chaînée) */
 typedef struct tftp_file_lock_entry {
-    char filename[TFTP_MAX_FILENAME];
-    pthread_rwlock_t rwlock;
-    struct tftp_file_lock_entry *next;
+    char filename[TFTP_MAX_FILENAME]; // Le nom du fichier associé à ce verrou.
+    pthread_rwlock_t rwlock; // Le verrou de lecture/écriture pour ce fichier.
+    struct tftp_file_lock_entry *next; // Pointeur vers l'entrée suivante dans la liste.
 } tftp_file_lock_entry_t;
 
 /* ---------- ---------- ---------- ---------- ---------- */
