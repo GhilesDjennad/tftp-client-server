@@ -53,6 +53,15 @@ pthread_rwlock_t* tftp_get_file_lock(const char *filename)
     return &new_entry->rwlock;
 }
 
+/* Helper: libère un rwlock et affiche un message de log indiquant l'opération et le fichier */
+static void tftp_release_file_lock(pthread_rwlock_t *lock, const char *filename, const char *op)
+{
+    if (!lock) return;
+    pthread_rwlock_unlock(lock);
+    printf("[%s] verrou libéré: fichier '%s' thread %lu\n", op, filename, (unsigned long)pthread_self());
+    fflush(stdout);
+}
+
 /* -------------------------------------------------------------------------------------------------------- */
 
 // Compare si deux adresses de client (IP et port) sont identiques.
@@ -140,7 +149,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
         /* ---------- ---------- ---------- ---------- */
         // Libère le verrou si le fichier ne peut pas être ouvert (qu'il soit introuvable ou qu'il y ait une violation d'accès).
-        pthread_rwlock_unlock(file_lock);
+        tftp_release_file_lock(file_lock, filename, "RRQ");
         /* ---------- ---------- ---------- ---------- */
 
         if(errno == EACCES){ // Si l'erreur est une violation d'accès.
@@ -166,7 +175,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou en cas d'erreur de lecture
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "RRQ");
             /* ---------- ---------- ---------- ---------- */
 
             send_error(sess_sock, client, TFTP_ERR_UNDEF, "Read error"); // Envoie une erreur de lecture.
@@ -180,7 +189,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou en cas d'erreur de construction du paquet
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "RRQ");
             /* ---------- ---------- ---------- ---------- */
 
             send_error(sess_sock, client, TFTP_ERR_UNDEF, "Build DATA failed"); // Envoie une erreur de construction.
@@ -194,7 +203,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou en cas d'erreur d'envoi
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "RRQ");
             /* ---------- ---------- ---------- ---------- */
 
             return -1; // Retourne une erreur.
@@ -215,7 +224,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                         /* ---------- ---------- ---------- ---------- */
                         // Libérer le verrou en cas d'erreur de transmission
-                        pthread_rwlock_unlock(file_lock);
+                        tftp_release_file_lock(file_lock, filename, "RRQ");
                         /* ---------- ---------- ---------- ---------- */
 
                         return -1; // Abandonne la transmission.
@@ -227,7 +236,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                 /* ---------- ---------- ---------- ---------- */
                 // Libérer le verrou en cas d'autre erreur réseau
-                pthread_rwlock_unlock(file_lock);
+                tftp_release_file_lock(file_lock, filename, "RRQ");
                 /* ---------- ---------- ---------- ---------- */
 
                 return -1; // Retourne une erreur.
@@ -247,7 +256,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                 /* ---------- ---------- ---------- ---------- */
                 // Libérer le verrou si le client envoie une erreur
-                pthread_rwlock_unlock(file_lock);
+                tftp_release_file_lock(file_lock, filename, "RRQ");
                 /* ---------- ---------- ---------- ---------- */
 
                 return -1; // Termine la session.
@@ -269,7 +278,7 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou une fois le transfert terminé
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "RRQ");
             /* ---------- ---------- ---------- ---------- */
 
             return 0; // Le transfert est terminé avec succès.
@@ -318,20 +327,12 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
     /* ---------- ---------- ---------- ----------*/
 
-    // Le code commenté ci-dessous vérifie si le fichier existe déjà.
-    // FILE *test = fopen(path, "rb");
-    // if (test) {
-    //     fclose(test);
-    //     send_error(sess_sock, client, TFTP_ERR_FILE_EXISTS, "File already exists");
-    //     return -1;
-    // }
-
     FILE *f = fopen(path, "wb"); // Ouvre le fichier en mode écriture binaire ("write binary").
     if (!f) { // Si l'ouverture échoue.
 
         /* ---------- ---------- ---------- ---------- */
         // Libérer le verrou si le fichier ne peut pas être créé ou ouvert pour écriture.
-        pthread_rwlock_unlock(file_lock);
+        tftp_release_file_lock(file_lock, filename, "WRQ");
         /* ---------- ---------- ---------- ---------- */
 
         send_error(sess_sock, client, TFTP_ERR_ACCESS_VIOLATION, "Cannot write file"); // Envoie une erreur de violation d'accès.
@@ -346,7 +347,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
         /* ---------- ---------- ---------- ---------- */
         // Libérer le verrou une fois le transfert terminé
-        pthread_rwlock_unlock(file_lock);
+        tftp_release_file_lock(file_lock, filename, "WRQ");
         /* ---------- ---------- ---------- ---------- */
 
         return -1; // Retourne une erreur.
@@ -372,7 +373,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                     /* ---------- ---------- ---------- ---------- */
                     // Libérer le verrou en cas d'abandon de la transmission après trop de tentatives
-                    pthread_rwlock_unlock(file_lock);
+                    tftp_release_file_lock(file_lock, filename, "WRQ");
                     /* ---------- ---------- ---------- ---------- */
 
                     return -1; // Abandonne la transmission.
@@ -384,7 +385,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou en cas d'autre erreur réseau
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "WRQ");
             /* ---------- ---------- ---------- ---------- */
 
             return -1; // Retourne une erreur.
@@ -404,7 +405,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
             /* ---------- ---------- ---------- ---------- */
             // Libérer le verrou si le client envoie une erreur
-            pthread_rwlock_unlock(file_lock);
+            tftp_release_file_lock(file_lock, filename, "WRQ");
             /* ---------- ---------- ---------- ---------- */
 
             return -1; // Termine la session.
@@ -421,7 +422,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                 /* ---------- ---------- ---------- ---------- */
                 // Libérer le verrou en cas de fichier trop grand
-                pthread_rwlock_unlock(file_lock);
+                tftp_release_file_lock(file_lock, filename, "WRQ");
                 /* ---------- ---------- ---------- ---------- */
 
                 send_error(sess_sock, client, TFTP_ERR_ILLEGAL_OP, "File too big (max 32MB)"); // Envoie une erreur de fichier trop grand.
@@ -438,7 +439,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                     /* ---------- ---------- ---------- ---------- */
                     // Libérer le verrou en cas d'erreur d'écriture
-                    pthread_rwlock_unlock(file_lock);
+                        tftp_release_file_lock(file_lock, filename, "WRQ");
                     /* ---------- ---------- ---------- ---------- */
 
                     send_error(sess_sock, client, TFTP_ERR_DISK_FULL, "Write failed"); // Envoie une erreur de disque plein.
@@ -453,7 +454,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                 /* ---------- ---------- ---------- ---------- */
                 // Libérer le verrou en cas d'erreur de construction de l'ACK
-                pthread_rwlock_unlock(file_lock);
+                tftp_release_file_lock(file_lock, filename, "WRQ");
                 /* ---------- ---------- ---------- ---------- */
 
                 return -1; 
@@ -472,7 +473,7 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
 
                 /* ---------- ---------- ---------- ---------- */
                 // Libérer le verrou une fois le transfert terminé
-                pthread_rwlock_unlock(file_lock);
+                tftp_release_file_lock(file_lock, filename, "WRQ");
                 /* ---------- ---------- ---------- ---------- */
 
                 return 0; // Transfert terminé avec succès.
