@@ -2,7 +2,7 @@
 # Compiler & flags
 # =========================
 CC      = gcc
-CFLAGS  = -Wall -Wextra -g -Iinclude
+CFLAGS  = -Wall -Wextra -g -Iinclude -pthread
 
 # =========================
 # Dossiers

@@ -20,6 +20,14 @@
 #define TFTP_MAX_FILENAME       256 /* Taille maximale du nom de fichier en octets. */
 #define TFTP_MAX_MODE           16 /* Taille maximale du mode de transfert (ex: "octet"). */
 #define TFTP_MAX_ERRMSG         128 /* Taille maximale du message d'erreur. */
+
+/* ---------- ---------- ---------- */
+/* Options (RFC2347)*/
+#define TFTP_MAX_OPTIONS         8 /* Nombre maximum d'options TFTP supportées dans un paquet RRQ/WRQ. */
+#define TFTP_MAX_OPT_KEY        32 /* Taille maximale du nom d'une option. */
+#define TFTP_MAX_OPT_VAL        64 /* Taille maximale de la valeur d'une option.
+/* ---------- ---------- ---------- */
+
 #define TFTP_MAX_PACKET_SIZE    (4 + TFTP_BLOCK_SIZE) /* Taille maximale d'un paquet DATA (2 octets opcode, 2 octets block#, 512 octets data). */
 #define TFTP_MAX_BLOCK_NUMBER   65535 /* Nombre maximal de blocs (2^16 - 1) supporté par TFTP. */
 
@@ -29,7 +37,10 @@ typedef enum {
     TFTP_OP_WRQ   = 2, /* Opcode pour une demande d'écriture (Write Request). */
     TFTP_OP_DATA  = 3, /* Opcode pour un paquet de données. */
     TFTP_OP_ACK   = 4, /* Opcode pour un acquittement (acknowledgement). */
-    TFTP_OP_ERROR = 5  /* Opcode pour un paquet d'erreur. */
+    TFTP_OP_ERROR = 5, /* Opcode pour un paquet d'erreur. */
+    /* ---------- ---------- ---------- */
+    TFTP_OP_OACK  = 6  /* Opcode pour un paquet d'acquittement d'options (Option Acknowledgement, RFC2347). */
+    /* ---------- ---------- ---------- */
 } tftp_opcode_t; /* Définit un type pour les opcodes TFTP. */
 
 /* Énumération des codes d'erreur TFTP, selon la RFC 1350. */
@@ -43,6 +54,13 @@ typedef enum {
     TFTP_ERR_FILE_EXISTS      = 6, /* Le fichier existe déjà (pour WRQ). */
     TFTP_ERR_NO_SUCH_USER     = 7  /* Aucun utilisateur de ce type (obsolète dans la RFC, mais conservé). */
 } tftp_errcode_t; /* Définit un type pour les codes d'erreur TFTP. */
+
+/* ---------- ---------- ---------- */
+typedef struct {
+    char key[TFTP_MAX_OPT_KEY]; /* Le nom de l'option. */
+    char val[TFTP_MAX_OPT_VAL]; /* La valeur de l'option. */
+} tftp_option_kv_t; /* Définit un type pour une paire clé-valeur d'option TFTP. */
+/* ---------- ---------- ---------- */
 
 /* Structure pour visualiser un paquet TFTP analysé (unpack). */
 typedef struct {
@@ -62,6 +80,13 @@ typedef struct {
     const uint8_t *data;   /* Un pointeur vers le début des données brutes dans le buffer de réception. */
                            /* Cela évite de copier les 512 octets à chaque fois, économisant des ressources. */
     size_t data_len; /* La longueur des données contenues dans le paquet DATA. */
+
+    /* ---------- ---------- ---------- */
+    /* Champs spécifiques aux paquets OACK. */
+    tftp_option_kv_t options[TFTP_MAX_OPTIONS]; /* Tableau pour stocker les options négociées (RFC2347). */
+    size_t options_count; /* Le nombre d'options présentes dans le paquet OACK.
+    /* ---------- ---------- ---------- */
+
 } tftp_packet_view_t; /* Définit un type pour la vue analysée d'un paquet TFTP. */
 
 /*---------------------------------------------------------------------------------------------------------------------*/
@@ -76,6 +101,19 @@ int tftp_build_rrq(uint8_t *buf, size_t buf_len, /* Construit un paquet RRQ (Rea
 
 int tftp_build_wrq(uint8_t *buf, size_t buf_len, /* Construit un paquet WRQ (Write Request). */
                    const char *filename, const char *mode); /* Prend le nom de fichier et le mode. */
+        
+/* ---------- ---------- ---------- */
+int tftp_build_rrq_opts(uint8_t *buf, size_t buf_len, /* Construit un paquet RRQ avec options (RFC2347). */
+                        const char *filename, const char *mode, /* Prend le nom de fichier et le mode. */
+                        const tftp_option_kv_t *opts, size_t nopts); /* Prend un tableau d'options et leur nombre. */
+
+int tftp_build_wrq_opts(uint8_t *buf, size_t buf_len, /* Construit un paquet WRQ avec options (RFC2347). */
+                        const char *filename, const char *mode, /* Prend le nom de fichier et le mode. */
+                        const tftp_option_kv_t *opts, size_t nopts); /* Prend un tableau d'options et leur nombre. */
+
+int tftp_build_oack(uint8_t *buf, size_t buf_len, /* Construit un paquet OACK (Option Acknowledgement). */
+                     const tftp_option_kv_t *opts, size_t nopts); /* Prend un tableau d'options et leur nombre. */
+/* ---------- ---------- ---------- */
                    
 	/* Fonctions de construction utilisées par les deux côtés (client et serveur). */
 int tftp_build_data(uint8_t *buf, size_t buf_len, /* Construit un paquet DATA. */
@@ -106,14 +144,16 @@ int tftp_client_get(const tftp_client_cfg_t *cfg, /* Pointeur vers la configurat
                     const char *server_ip, /* L'adresse IP du serveur TFTP. */
                     int port, /* Le port du serveur TFTP. */
                     const char *remote_file, /* Le nom du fichier sur le serveur. */
-                    const char *local_file); /* Le nom sous lequel enregistrer le fichier localement. */
+                    const char *local_file, /* Le nom sous lequel enregistrer le fichier localement. */
+                    int want_bigfile); 
 
 /* Fonction pour l'envoi de fichiers (PUT). */
 int tftp_client_put(const tftp_client_cfg_t *cfg, /* Pointeur vers la configuration du client. */
                     const char *server_ip, /* L'adresse IP du serveur TFTP. */
                     int port, /* Le port du serveur TFTP. */
                     const char *local_file, /* Le nom du fichier local à envoyer. */
-                    const char *remote_file); /* Le nom sous lequel enregistrer le fichier sur le serveur. */
+                    const char *remote_file, /* Le nom sous lequel enregistrer le fichier sur le serveur. */
+                    int want_bigfile);
 
 /* Définition de la structure de configuration pour le serveur TFTP. */
 typedef struct {
@@ -131,7 +171,8 @@ typedef struct {
     struct sockaddr_in client_addr; /* L'adresse du client. */
     socklen_t client_len; /* La taille de la structure d'adresse du client. */
     tftp_packet_view_t request; /* La requête initiale. */
-    const tftp_server_cfg_t *cfg; /* Pointeur vers la configuration du serveur. */  
+    const tftp_server_cfg_t *cfg; /* Pointeur vers la configuration du serveur. */ 
+    bool want_bigfile; /* Indique si le client a demandé une option de transfert de fichier de grande taille (RFC2347). */ 
 } tftp_client_thread_args_t; 
 
 /* Structure pour gérer les rwlock par fichier (liste chaînée) */
@@ -160,6 +201,18 @@ bool tftp_filename_is_safe(const char *filename); /* Refuse les chemins relatifs
 
 /* Fonction pour obtenir le rwlock associé à un fichier (gestion multithreading) */
 pthread_rwlock_t* tftp_get_file_lock(const char *filename);
+
+/* Récupère la valeur d'une option spécifique dans un paquet OACK. */
+const char* tftp_get_option_value(const tftp_packet_view_t *pv, const char *key);
+
+/* Calcule le numéro de bloc suivant pour les transferts de fichiers de grande taille (RFC2347). */
+uint16_t tftp_bigfile_next(uint16_t block); 
+
+/* Calcule le numéro de bloc précédent attendu pour les transferts de fichiers de grande taille (RFC2347). */ 
+uint16_t tftp_bigfile_prev_expected(uint16_t expected); 
+
+/* Calcule le numéro de bloc suivant pour les transferts de fichiers standard (numérotation mod 65536). */
+uint16_t tftp_std_next(uint16_t block); 
 
 /* ---------- ---------- ---------- ---------- ---------- */
 

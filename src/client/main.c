@@ -23,9 +23,9 @@ static void usage(const char *prog)
         // Chaîne de format pour les instructions d'utilisation.
         "Usage:\n"
         // Utilisation pour la commande 'get'.
-        "  %s get <server_ip> <remote_file> [local_file] [port]\n"
+        "  %s get <server_ip> <remote_file> [local_file] [port] [--bigfile]\n"
         // Utilisation pour la commande 'put'.
-        "  %s put <server_ip> <local_file>  [remote_file] [port]\n",
+        "  %s put <server_ip> <local_file>  [remote_file] [port] [--bigfile]\n",
         // Le nom du programme.
         prog, prog);
 // Fin de la fonction usage.
@@ -54,7 +54,11 @@ static int is_number(const char *s)
     return 1;
 }
 
-
+/* ---------- ---------- ---------- */
+static int is_bigfile_flag(const char *s){
+    return s && strcmp(s, "--bigfile") == 0;
+}
+/* ---------- ---------- ---------- */
 
 // Début de la fonction principale du programme.
 int main (int argc, char *argv[]){
@@ -70,6 +74,16 @@ int main (int argc, char *argv[]){
 	const char *mode = argv[1]; // c'est quelle action soit put soit get
     // Rcupre l'adresse IP du serveur depuis le troisime argument.
 	const char *server_ip = argv[2]; //l'@ip de serveur
+
+    /* ---------- ---------- ---------- */
+    int want_bigfile = 0;
+
+    // Si le dernier argument est --bigfile, on l'enlève
+    if(argc >= 2 && is_bigfile_flag(argv[argc - 1])){
+        want_bigfile = 1;
+        argc--;
+    }
+    /* ---------- ---------- ---------- */
 
     // Initialise le port avec la valeur par défaut du TFTP (69).
 	int port = TFTP_PORT; // 69 par défaut
@@ -145,7 +159,7 @@ int main (int argc, char *argv[]){
 		    return 1;
 		}
             // Appelle la fonction client TFTP pour obtenir le fichier.
-    		ret = tftp_client_get(&cfg, server_ip, port, remote, local);
+    		ret = tftp_client_get(&cfg, server_ip, port, remote, local, want_bigfile);
         // Sinon, vrifie si le mode est 'put'.
     	}else if (strcmp(mode, "put") == 0) {
             // Vrifie le nombre correct d'arguments pour 'put'.
@@ -171,7 +185,7 @@ int main (int argc, char *argv[]){
 		    return 1;
 		}
             // Appelle la fonction client TFTP pour envoyer le fichier.
-    		ret = tftp_client_put(&cfg, server_ip, port, local, remote);
+    		ret = tftp_client_put(&cfg, server_ip, port, local, remote, want_bigfile);
         // Si le mode n'est ni 'get' ni 'put'.
     	}else{
             // Affiche les instructions d'utilisation.

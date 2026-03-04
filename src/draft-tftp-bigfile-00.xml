@@ -1,0 +1,271 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rfc xmlns:xi="http://www.w3.org/2001/XInclude"
+     version="3"
+     ipr="trust200902"
+     docName="draft-djennad-tftp-bigfile-00"
+     category="exp"
+     submissionType="IETF">
+
+  <front>
+    <title abbrev="TFTP bigfile Option">TFTP Extension: The "bigfile" Option</title>
+
+    <author fullname="Ghiles Djennad" initials="G." surname="Djennad">
+      <organization>Independent</organization>
+      <address>
+        <email>ghilesdjennad2002@gmail.com</email>
+      </address>
+    </author>
+
+    <date month="March" year="2026"/>
+
+    <abstract>
+      <t>
+        This document specifies the "bigfile" option for the Trivial File Transfer
+        Protocol (TFTP). The extension enables transfers that exceed the 16-bit
+        block number limitation of RFC 1350 by defining block number rollover
+        semantics, while preserving backward compatibility through RFC 2347 option
+        negotiation and without changing the TFTP packet format.
+      </t>
+    </abstract>
+  </front>
+
+  <middle>
+
+    <section numbered="true">
+      <name>Introduction</name>
+      <t>
+        TFTP, as defined in <xref target="RFC1350"/>, uses a 16-bit block number 
+        in DATA and ACK packets. With the default block size of 512 octets, this 
+        limits a transfer to approximately 32 MiB. Modern use cases may require 
+        larger transfers while keeping the simplicity and interoperability 
+        properties of TFTP.
+      </t>
+      <t>
+        This document defines the "bigfile" option. When negotiated, the block
+        number field rolls over from 65535 to 1, reserving block number 0 for the
+        acknowledgment of option negotiation (OACK) as described in 
+        <xref target="RFC2347"/>.
+      </t>
+    </section>
+
+    <section numbered="true">
+      <name>Conventions and Terminology</name>
+      <t>
+        The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+        "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this
+        document are to be interpreted as described in <xref target="RFC2119"/>.
+      </t>
+      <t>
+        Terms used in this document:
+      </t>
+      <ul spacing="normal">
+        <li><strong>Client</strong>: the TFTP endpoint issuing an RRQ or WRQ.</li>
+        <li><strong>Server</strong>: the TFTP endpoint responding to RRQ/WRQ.</li>
+        <li><strong>TID</strong>: Transfer Identifier (UDP port) used for a transfer session.</li>
+        <li><strong>OACK</strong>: Option Acknowledgment packet (<xref target="RFC2347"/>).</li>
+      </ul>
+    </section>
+
+    <section numbered="true">
+      <name>Option Definition</name>
+      <t>
+        This document defines a new TFTP option:
+      </t>
+      <ul spacing="normal">
+        <li><strong>Option name</strong>: "bigfile"</li>
+        <li><strong>Option value</strong>: "1"</li>
+      </ul>
+      <t>
+        The presence of "bigfile" with value "1" indicates support for the rollover
+        rules in <xref target="rollover"/>.
+      </t>
+    </section>
+
+    <section numbered="true">
+      <name>Negotiation</name>
+
+      <section numbered="true">
+        <name>Client Request</name>
+        <t>
+          A client that wishes to enable rollover MUST include the "bigfile"
+          option with value "1" in the RRQ or WRQ as defined by 
+          <xref target="RFC2347"/>.
+        </t>
+        <t>
+          If the client does not include the option, the transfer proceeds using
+          standard TFTP block numbering.
+        </t>
+      </section>
+
+      <section numbered="true">
+        <name>Server Response</name>
+        <t>
+          A server that supports this specification and accepts the option MUST
+          reply with an OACK that includes "bigfile" with value "1".
+        </t>
+        <t>
+          If the server does not support or does not accept the option, it MUST
+          ignore it and proceed with standard TFTP behavior (i.e., respond with
+          DATA(1) for RRQ or ACK(0) for WRQ as in <xref target="RFC1350"/>).
+        </t>
+      </section>
+
+      <section numbered="true">
+        <name>Client Confirmation</name>
+        <t>
+          After receiving an OACK:
+        </t>
+        <ul spacing="normal">
+          <li>For RRQ, the client MUST respond with ACK(0).</li>
+          <li>For WRQ, the client MUST send DATA(1) as the first data block.</li>
+        </ul>
+      </section>
+    </section>
+
+    <section anchor="rollover" numbered="true">
+      <name>Block Number Rollover</name>
+      <t>
+        When "bigfile" is negotiated, the following rules apply:
+      </t>
+      <ul spacing="normal">
+        <li>
+          DATA and ACK block numbers MUST be interpreted modulo 65536 with a
+          rollover from 65535 to 1.
+        </li>
+        <li>
+          Block number 0 MUST be reserved and MUST NOT be used in DATA packets.
+          It is used only for ACK(0) in response to an OACK for RRQ.
+        </li>
+      </ul>
+      <t>
+        The rollover rule can be expressed as:
+      </t>
+      <sourcecode type="pseudocode">
+if (block == 65535) 
+    next = 1;
+else                
+    next = block + 1;
+      </sourcecode>
+    </section>
+
+    <section numbered="true">
+      <name>Protocol Operation</name>
+      <t>
+        TFTP uses a stop-and-wait mechanism: at most one DATA packet is outstanding.
+        Implementations maintain an "expected block" variable. When "bigfile" is
+        negotiated, the expected block is advanced using the rollover rule in
+        <xref target="rollover"/>.
+      </t>
+      <t>
+        Duplicate packets MAY occur due to retransmissions. If a receiver gets the
+        previous block number, it SHOULD re-send the corresponding ACK to assist
+        convergence, consistent with common TFTP practice.
+      </t>
+
+      <section numbered="true">
+        <name>RRQ Example (Sequence)</name>
+        <artwork type="ascii-art">
+Client                                Server
+  | RRQ (bigfile=1)  -----------------&gt; |
+  | &lt;------------------  OACK (bigfile=1)
+  | ACK(0)            -----------------&gt; |
+  | &lt;------------------  DATA(1)
+  | ACK(1)            -----------------&gt; |
+  | &lt;------------------  DATA(2)
+  | ...
+        </artwork>
+      </section>
+
+      <section numbered="true">
+        <name>WRQ Example (Sequence)</name>
+        <artwork type="ascii-art">
+Client                                Server
+  | WRQ (bigfile=1)  -----------------&gt; |
+  | &lt;------------------  OACK (bigfile=1)
+  | DATA(1)           -----------------&gt; |
+  | &lt;------------------  ACK(1)
+  | DATA(2)           -----------------&gt; |
+  | &lt;------------------  ACK(2)
+  | ...
+        </artwork>
+      </section>
+    </section>
+
+    <section numbered="true">
+      <name>Compatibility</name>
+      <t>
+        This specification does not change the TFTP packet formats. The extension
+        is enabled only when negotiated using <xref target="RFC2347"/>. Therefore, 
+        if an endpoint does not implement "bigfile", it will ignore the option and 
+        the transfer will proceed in standard mode.
+      </t>
+    </section>
+
+    <section numbered="true">
+      <name>Security Considerations</name>
+      <t>
+        This extension does not add authentication or integrity protection to TFTP.
+        Implementations SHOULD continue to enforce existing safety checks such as
+        filename validation, access control, and resource limits. Rollover increases
+        the maximum possible transfer size and thus may increase the impact of
+        resource exhaustion attacks if not controlled.
+      </t>
+    </section>
+
+    <section numbered="true">
+      <name>IANA Considerations</name>
+      <t>
+        This document requests IANA to register the "bigfile" option in the 
+        "TFTP Options" registry with the following values:
+      </t>
+      <ul spacing="normal">
+        <li>Name: bigfile</li>
+        <li>Reference: This document</li>
+      </ul>
+    </section>
+
+  </middle>
+
+  <back>
+    <references>
+      <name>References</name>
+      <references>
+        <name>Normative References</name>
+        
+        <reference anchor="RFC1350" target="https://www.rfc-editor.org/info/rfc1350">
+          <front>
+            <title>The TFTP Protocol (Revision 2)</title>
+            <author initials="K." surname="Sollins"/>
+            <date year="1992" month="July"/>
+          </front>
+          <seriesInfo name="RFC" value="1350"/>
+          <seriesInfo name="DOI" value="10.17487/RFC1350"/>
+        </reference>
+
+        <reference anchor="RFC2119" target="https://www.rfc-editor.org/info/rfc2119">
+          <front>
+            <title>Key words for use in RFCs to Indicate Requirement Levels</title>
+            <author initials="S." surname="Bradner"/>
+            <date year="1997" month="March"/>
+          </front>
+          <seriesInfo name="RFC" value="2119"/>
+          <seriesInfo name="BCP" value="14"/>
+          <seriesInfo name="DOI" value="10.17487/RFC2119"/>
+        </reference>
+
+        <reference anchor="RFC2347" target="https://www.rfc-editor.org/info/rfc2347">
+          <front>
+            <title>TFTP Option Extension</title>
+            <author initials="G." surname="Malkin"/>
+            <author initials="A." surname="Harkin"/>
+            <date year="1998" month="May"/>
+          </front>
+          <seriesInfo name="RFC" value="2347"/>
+          <seriesInfo name="DOI" value="10.17487/RFC2347"/>
+        </reference>
+
+      </references>
+    </references>
+  </back>
+
+</rfc>

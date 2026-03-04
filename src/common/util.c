@@ -6,6 +6,9 @@
 #include <strings.h>
 // Inclure la bibliothèque pour les types booléens (true, false).
 #include <stdbool.h>
+/* ---------- ---------- ---------- */
+#include <stdint.h>
+/* ---------- ---------- ---------- */
 // Inclure le fichier d'en-tête pour les définitions du protocole TFTP.
 #include "tftp.h"
 
@@ -51,3 +54,36 @@ bool tftp_filename_is_safe(const char *filename)
     // Si toutes les vérifications passent, le nom de fichier est considéré comme sûr.
     return true;
 }
+
+/* ---------- ---------- ----------*/
+
+const char* tftp_get_option_value(const tftp_packet_view_t *pv, const char *key)
+{
+    if (!pv || !key) return NULL;
+
+    for (size_t i = 0; i < pv->options_count; i++) {
+        if (strcmp(pv->options[i].key, key) == 0) {
+            return pv->options[i].val;
+        }
+    }
+    return NULL;
+}
+
+/* bigfile helpers */
+
+uint16_t tftp_bigfile_next(uint16_t block){
+    if (block >= 65535) return 1;
+    if (block == 0) return 1;
+    return (uint16_t)(block + 1);
+}
+
+uint16_t tftp_bigfile_prev_expected(uint16_t expected){
+    if (expected <= 1) return 65535;
+    return (uint16_t)(expected - 1);
+} 
+
+uint16_t tftp_std_next(uint16_t block){
+    return (uint16_t)(block + 1);
+}
+
+/* ---------- ---------- ---------- */

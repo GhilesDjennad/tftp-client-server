@@ -21,6 +21,10 @@
 // Inclure le fichier d'en-tête pour les fonctions réseau personnalisées.
 #include "net.h"
 
+/* ---------- ---------- ---------- */
+#include <stdbool.h>
+/* ---------- ---------- ---------- */
+
 // Fonction statique pour vérifier si deux adresses de pair sont identiques.
 static int same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b)
 {
@@ -58,11 +62,26 @@ static int recv_pkt(int sock, uint8_t *buf, size_t cap, struct sockaddr_in *from
     return (int)r;
 }
 
+/* ---------- ---------- ---------- */
+static uint16_t next_block(uint16_t cur, bool bigfile_enabled){
+    return bigfile_enabled ? tftp_bigfile_next(cur) : tftp_std_next(cur);
+}
+
+static uint16_t prev_expected(uint16_t expected, bool bigfile_enabled){
+    if(!bigfile_enabled){
+        return (uint16_t)(expected - 1);
+    }
+    return tftp_bigfile_prev_expected(expected);
+}
+
+/* ---------- ---------- ---------- */
+
 /* -------------------- Fonction GET (RRQ - Read Request) -------------------- */
 int tftp_client_get(const tftp_client_cfg_t *cfg,
                     const char *server_ip, int port,
                     const char *remote_file,
-                    const char *local_file)
+                    const char *local_file,
+                    int want_bigfile)
 {
     // Vérifie si les pointeurs de configuration et d'informations sur les fichiers/serveurs sont valides.
     if (!cfg || !server_ip || !remote_file || !local_file) return -1;
@@ -77,11 +96,29 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
         return -1;
     }
 
+    /* ---------- ---------- ---------- */
+    tftp_option_kv_t opts[1]; // Tableau pour les options TFTP.
+    memset(opts, 0, sizeof(opts)); // Initialise le tableau d'options à zéro.
+    strncpy(opts[0].key, "bigfile", TFTP_MAX_OPT_KEY - 1); // Définit la clé de l'option "bigfile".
+    strncpy(opts[0].val, "1", TFTP_MAX_OPT_VAL - 1); // Définit la valeur de l'option "bigfile" à "1" (activée).
+    /* ---------- ---------- ---------- */
+
     // 2) Construire le paquet RRQ (Read Request).
     uint8_t pkt[600]; // Buffer pour le paquet.
-    // Construit le paquet RRQ avec le nom du fichier distant et le mode "octet".
-    int rrq_len = tftp_build_rrq(pkt, sizeof(pkt), remote_file, "octet");
-    // Vérifie si la construction du RRQ a échoué.
+    int rrq_len;
+
+    /* ---------- ---------- ---------- */
+    if(want_bigfile){
+        tftp_option_kv_t opts[1];
+        memset(opts, 0, sizeof(opts));
+        strncpy(opts[0].key, "bigfile", TFTP_MAX_OPT_KEY - 1);
+        strncpy(opts[0].val, "1", TFTP_MAX_OPT_VAL - 1);
+        rrq_len = tftp_build_rrq_opts(pkt, sizeof(pkt), remote_file, "octet", opts, 1);
+    } else {
+        rrq_len = tftp_build_rrq(pkt, sizeof(pkt), remote_file, "octet");
+    }
+    /* ---------- ---------- ---------- */
+    
     if (rrq_len < 0) {
         // Affiche une erreur si la construction du RRQ a échoué.
         fprintf(stderr, "RRQ build failed\n");
@@ -103,6 +140,11 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
     // Variables d'état de la Machine à états Finis (FSM).
     struct sockaddr_in serv_tid;     // Adresse du serveur "réel" après la 1ère réponse (avec le port éphémère).
     int tid_known = 0; // Indicateur pour savoir si le TID (Transfer ID) du serveur est connu.
+
+    /* ---------- ---------- ---------- */
+    bool bigfile_enabled = false;
+    bool oack_seen = false;
+    /* ---------- ---------- ---------- */
 
     uint16_t expected_block = 1; // Le numéro de bloc attendu, commence à 1.
     int retries = 0; // Compteur de tentatives de retransmission.
@@ -128,7 +170,7 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
         // Structure pour stocker l'adresse de l'expéditeur du paquet.
         struct sockaddr_in from;
         // Buffer de réception, taille maximale DATA (4 octets d'en-tête + 512 octets de données).
-        uint8_t rbuf[4 + TFTP_BLOCK_SIZE];
+        uint8_t rbuf[600];
         // Reçoit un paquet.
         int n = recv_pkt(cfg->sockfd, rbuf, sizeof(rbuf), &from);
 
@@ -206,11 +248,44 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
             return -1;
         }
 
+        /* ---------- ---------- ---------- */
+        if(pv.opcode == TFTP_OP_OACK){
+            const char *v = tftp_get_option_value(&pv, "bigfile");
+            if(v && strcmp(v, "1") == 0){
+                bigfile_enabled = true;
+            }
+            oack_seen = true;
+
+            uint8_t ack0[4];
+            int ack_len = tftp_build_ack(ack0, sizeof(ack0), 0);
+
+            if (ack_len < 0) {
+                close(f);
+                return -1;
+            }
+
+            if (send_pkt(cfg->sockfd, &serv_tid, ack0, (size_t)ack_len) < 0) {
+                perror("sendto(ACK0)");
+                close(f);
+                return -1;
+            }
+            memcpy(last_sent, ack0, (size_t)ack_len);
+            last_len = (size_t)ack_len;
+            retries = 0;
+
+            expected_block = 1; // après OACK, on attend le bloc 1 (pas de bloc 0 dans les DATA)
+            continue; // on attend le prochain paquet (DATA ou OACK)
+        }
+        /* ---------- ---------- ---------- */
+
         // En mode GET, on attend uniquement des paquets DATA.
         if (pv.opcode != TFTP_OP_DATA) {
             // Si ce n'est pas un paquet DATA, on l'ignore.
             continue;
         }
+
+        // Si le serveur ignore les options, on peut détecter que le premier paquet DATA est en fait le bloc 1 (et pas un bloc 0 optionnel).
+        (void)oack_seen; // pour éviter un warning si on n'utilise pas oack_seen dans cette version
 
         // Gestion des blocs de données.
         // Si le numéro de bloc du paquet reçu correspond au bloc attendu.
@@ -218,11 +293,11 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
             // écrire data
             if (pv.data_len > 0) {
                 // écrit les données dans le fichier.
-                size_t w = write(f, pv.data, pv.data_len);
+                ssize_t w = write(f, pv.data, pv.data_len);
                 // Vérifie si l'écriture a échoué ou n'a pas écrit tous les octets.
-                if (w != pv.data_len) {//si un problème à empêché le write
+                if (w < 0 || (size_t)w != pv.data_len) {//si un problème à empêché le write
                     // Affiche une erreur système.
-                    perror("fwrite");
+                    perror("write");
                     // Ferme le fichier local.
                     close(f);
                     // Retourne -1 pour indiquer un échec.
@@ -258,8 +333,10 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
 
             // Rinitialise le compteur de tentatives.
             retries = 0;
-            // Incrémente le numéro de bloc attendu.
-            expected_block++;
+            
+            /* ---------- ---------- ---------- */
+            expected_block = next_block(expected_block, bigfile_enabled);
+            /* ---------- ---------- ---------- */
 
             // fin: dernier DATA < 512
             if (pv.data_len < TFTP_BLOCK_SIZE) {
@@ -270,18 +347,15 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
             }
         }
         // Si le paquet DATA reçu est un doublon du bloc précédent (serveur n'a pas vu notre ACK).
-        else if (pv.block == (uint16_t)(expected_block - 1)) {
-            // Renvoie l'ACK du bloc précédent.
-            uint8_t ack[4];
-            // Construit l'ACK pour le bloc précédent.
-            int ack_len = tftp_build_ack(ack, sizeof(ack), pv.block);
-            // Si l'ACK est construit avec succès, l'envoie au serveur.
-            if (ack_len > 0) (void)send_pkt(cfg->sockfd, &serv_tid, ack, (size_t)ack_len);
-            // Pas de changement d'état (on attend toujours le même expected_block).
-        }
-        // Si le bloc reçu est inattendu (ni le bloc actuel, ni le bloc précédent).
         else {
-            // On ignore le bloc.
+            uint16_t prev = prev_expected(expected_block, bigfile_enabled);
+            if (pv.block == prev) {
+                // Construit l'ACK pour le bloc précédent.
+                uint8_t ack[4];
+                int ack_len = tftp_build_ack(ack, sizeof(ack), pv.block);
+                // Si l'ACK est construit avec succès, l'envoie au serveur.
+                if (ack_len > 0) (void)send_pkt(cfg->sockfd, &serv_tid, ack, (size_t)ack_len);
+            }
         }
     }
 }
@@ -290,242 +364,174 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
 int tftp_client_put(const tftp_client_cfg_t *cfg,
                     const char *server_ip, int port,
                     const char *local_file,
-                    const char *remote_file)
+                    const char *remote_file,
+                    int want_bigfile)
 {
-    // Vérifie si les pointeurs de configuration et d'informations sur les fichiers/serveurs sont valides.
     if (!cfg || !server_ip || !local_file || !remote_file) return -1;
 
-    // Prépare l'adresse du serveur d'écoute.
     struct sockaddr_in serv_listen;
-    // Tente de créer l'adresse IPv4 du serveur.
     if (net_make_ipv4_addr(server_ip, (uint16_t)port, &serv_listen) < 0) {
-        // Affiche une erreur si l'adresse du serveur est invalide.
         fprintf(stderr, "Invalid server address\n");
-        // Retourne -1 pour indiquer un échec.
         return -1;
     }
 
-    // Construire le paquet WRQ (Write Request).
-    uint8_t pkt[600]; // Buffer pour le paquet.
-    // Construit le paquet WRQ avec le nom du fichier distant et le mode "octet".
-    int wrq_len = tftp_build_wrq(pkt, sizeof(pkt), remote_file, "octet");
-    // Vérifie si la construction du WRQ a échoué.
+    /* ---------- ---------- ---------- */
+    uint8_t pkt[600];
+    int wrq_len;
+
+    if(want_bigfile){
+        tftp_option_kv_t opts[1];
+        memset(opts, 0, sizeof(opts));
+        strncpy(opts[0].key, "bigfile", TFTP_MAX_OPT_KEY - 1);
+        strncpy(opts[0].val, "1", TFTP_MAX_OPT_VAL - 1);
+        wrq_len = tftp_build_wrq_opts(pkt, sizeof(pkt), remote_file, "octet", opts, 1);
+    } else {
+        wrq_len = tftp_build_wrq(pkt, sizeof(pkt), remote_file, "octet");
+    }
+
+    /* ---------- ---------- ---------- */
+
     if (wrq_len < 0) {
-        // Affiche une erreur si la construction du WRQ a échoué.
         fprintf(stderr, "WRQ build failed\n");
-        // Retourne -1 pour indiquer un échec.
         return -1;
     }
 
-    // Ouvrir le fichier local en lecture seule (O_RDONLY).
     int f = open(local_file, O_RDONLY);
-    // Vérifie si l'ouverture du fichier a échoué.
     if (f < 0) {
-        // Affiche une erreur système.
         perror("open");
-        // Retourne -1 pour indiquer un échec.
         return -1;
     }
 
-    // Variables d'état de la Machine à états Finis (FSM).
-    struct sockaddr_in serv_tid; // Adresse du serveur "réel" après la 1ère réponse (avec le port éphémère).
-    int tid_known = 0; // Indicateur pour savoir si le TID du serveur est connu.
+    struct sockaddr_in serv_tid;
+    int tid_known = 0;
 
-    int retries = 0; // Compteur de tentatives de retransmission.
+    bool bigfile_enabled = false;
 
-    // Dernier paquet envoyé (WRQ initial, puis paquets DATA).
-    uint8_t last_sent[4 + TFTP_BLOCK_SIZE]; // Buffer pour stocker le dernier paquet envoyé.
-    size_t last_len = (size_t)wrq_len; // Longueur du dernier paquet envoyé.
-    // Copie le paquet WRQ initial dans 'last_sent'.
+    int retries = 0;
+
+    uint8_t last_sent[4 + TFTP_BLOCK_SIZE];
+    size_t last_len = (size_t)wrq_len;
     memcpy(last_sent, pkt, last_len);
 
-    // Envoyer le paquet WRQ (vers le port d'écoute initial du serveur).
     if (send_pkt(cfg->sockfd, &serv_listen, pkt, (size_t)wrq_len) < 0) {
-        // Affiche une erreur si l'envoi du WRQ échoue.
         perror("sendto(WRQ)");
-        // Ferme le fichier local.
         close(f);
-        // Retourne -1 pour indiquer un échec.
         return -1;
     }
-    //printf("WRQ envoyé \n");
 
-    // On attend l'ACK0 (Acknowledgement pour le paquet WRQ).
-    uint16_t next_block_to_send = 1; // Le numéro du prochain bloc de données à envoyer, commence à 1.
-	bool last_block = false; // Indique si le dernier bloc de données a été envoyé.
-    // Boucle principale pour la réception des paquets ACK ou ERROR.
+    /* ACK attendu (au début, ACK(0) ou OACK) */
+    uint16_t expected_ack = 0;
+
+    /* prochain bloc DATA à envoyer */
+    uint16_t next_to_send = 1;
+
+    bool last_data_sent = false;
+    uint16_t last_data_block = 0;
+
     while (1) {
-        // Structure pour stocker l'adresse de l'expéditeur du paquet.
         struct sockaddr_in from;
-        // Buffer de réception.
         uint8_t rbuf[600];
-        // Reçoit un paquet.
         int n = recv_pkt(cfg->sockfd, rbuf, sizeof(rbuf), &from);
 
-        // Vérifie si une erreur irrécupérable est survenue lors de la réception.
         if (n < 0) {
-            // Affiche une erreur système.
             perror("recvfrom");
-            // Ferme le fichier local.
             close(f);
-            // Retourne -1 pour indiquer un échec.
             return -1;
         }
 
-        // Timeout (n == 0) -> retransmission du dernier paquet.
         if (n == 0) {
-            // Incrémente le compteur de tentatives.
             retries++;
-            // Vérifie si le nombre maximal de tentatives est dépassé.
             if (retries > cfg->max_retries) {
-                // Affiche un message d'erreur de timeout.
                 fprintf(stderr, "Timeout: too many retries\n");
-                // Ferme le fichier local.
                 close(f);
-                // Retourne -1 pour indiquer un échec.
                 return -1;
             }
-            // Retransmet le dernier paquet envoyé, soit vers serv_tid (si connu), soit vers serv_listen.
             (void)send_pkt(cfg->sockfd, tid_known ? &serv_tid : &serv_listen, last_sent, last_len);
-            // Continue la boucle pour attendre une nouvelle réponse.
             continue;
         }
 
-        // Gestion de la première réponse -> fixer le TID du serveur (port éphémère).
         if (!tid_known) {
-        	// Vérifie si l'adresse IP de l'expéditeur correspond à celle du serveur initial.
-        	if (from.sin_addr.s_addr != serv_listen.sin_addr.s_addr) {
-			// Affiche un avertissement si le paquet vient d'une IP inconnue.
-			printf("Attention : Paquet reçu d'une IP inconnue. Ignoré.\n");
-			// Ignore le paquet et attend le vrai serveur.
-			continue; // On n'enregistre PAS le TID, on attend le vrai serveur
- 		}
-		// Si l'IP est correcte, accepte le nouveau TID.
-		serv_tid = from;
-		// Marque que le TID est maintenant connu.
-		tid_known = 1;
+            if (from.sin_addr.s_addr != serv_listen.sin_addr.s_addr) {
+                continue;
+            }
+            serv_tid = from;
+            tid_known = 1;
         } else {
-            // Si le TID est déjà connu, vérifie que le paquet provient du même pair.
             if (!same_peer(&from, &serv_tid)) {
-                // Buffer pour un paquet d'erreur.
-                uint8_t epkt[200];//erreurs
-                // Construit un paquet d'erreur pour "Unknown transfer ID".
+                uint8_t epkt[200];
                 int elen = tftp_build_error(epkt, sizeof(epkt), TFTP_ERR_UNKNOWN_TID, "Unknown transfer ID");
-                // Si le paquet d'erreur est construit avec succès, l'envoie à l'expéditeur inconnu.
                 if (elen > 0) (void)send_pkt(cfg->sockfd, &from, epkt, (size_t)elen);
-                // Ignore le paquet.
                 continue;
             }
         }
 
-        // Parser le paquet reçu.
         tftp_packet_view_t pv;
-        // Tente de parser le paquet reçu.
         if (tftp_parse_packet(rbuf, (size_t)n, &pv) < 0) continue;
-	      //printf("ACK %d reçu \n",pv.block);
-        // Si le paquet reçu est un paquet d'erreur.
+
         if (pv.opcode == TFTP_OP_ERROR) {
-            // Affiche l'erreur TFTP.
             fprintf(stderr, "TFTP ERROR %u: %s\n", (unsigned)pv.errcode, pv.errmsg);
-            // Ferme le fichier local.
             close(f);
-            // Retourne -1 pour indiquer un échec.
             return -1;
         }
 
-        // En mode PUT, on attend uniquement des paquets ACK.
-        if (pv.opcode != TFTP_OP_ACK) {
-            // Si ce n'est pas un paquet ACK, on l'ignore.
-            continue;
+        /* Début de transfert : serveur peut répondre OACK ou ACK(0) */
+        if (pv.opcode == TFTP_OP_OACK) {
+            const char *v = tftp_get_option_value(&pv, "bigfile");
+            if (v && strcmp(v, "1") == 0) bigfile_enabled = true;
+
+            /* OACK se traite comme "validation initiale" -> on peut envoyer DATA(1) */
+            expected_ack = 0;
         }
-
-        // L'ACK attendu correspond au bloc (next_block_to_send - 1).
-        uint16_t expected_ack = (uint16_t)(next_block_to_send - 1);
-
-        // Si l'ACK reçu correspond à l'ACK attendu et que ce n'est pas le dernier bloc.
-        if (pv.block == expected_ack && !last_block ) {
-            // OK -> lire et envoyer le prochain bloc de données.
-            uint8_t data_buf[TFTP_BLOCK_SIZE]; // Buffer pour les données à lire.
-            // Lit un bloc de données du fichier local.
-            size_t rd = read(f, data_buf, TFTP_BLOCK_SIZE);
-
-            // Vérifie si la lecture a échoué.
-            if ((int)rd < 0) {
-                // Affiche une erreur système.
-                perror("read");
-                // Ferme le fichier local.
-                close(f);
-                // Retourne -1 pour indiquer un échec.
-                return -1;
+        else if (pv.opcode == TFTP_OP_ACK) {
+            /* On accepte uniquement l'ACK attendu */
+            if (pv.block != expected_ack) {
+                /* si ACK dupliqué, on ignore */
+                continue;
             }
 
-            uint8_t dpkt[4 + TFTP_BLOCK_SIZE]; // Buffer pour le paquet DATA.
-            // Construit le paquet DATA avec le numéro de bloc et les données lues.
-            int dlen = tftp_build_data(dpkt, sizeof(dpkt), next_block_to_send, data_buf, rd);
-            // Vérifie si la construction du paquet DATA a échoué.
-            if (dlen < 0) {
-                // Ferme le fichier local.
+            /* Si c'était l'ACK du dernier bloc -> fin */
+            if (last_data_sent && pv.block == last_data_block) {
                 close(f);
-                // Retourne -1 pour indiquer un échec.
-                return -1;
-            }
-
-            // Envoie le paquet DATA au serveur.
-            if (send_pkt(cfg->sockfd, &serv_tid, dpkt, (size_t)dlen) < 0) {
-                // Affiche une erreur si l'envoi du DATA échoue.
-                perror("sendto(DATA)");
-                // Ferme le fichier local.
-                close(f);
-                // Retourne -1 pour indiquer un échec.
-                return -1;
-            }
-            //printf("Data block %d envoyé\n",next_block_to_send);
-
-            // Copie le paquet DATA envoyé dans 'last_sent' pour d'éventuelles retransmissions.
-            memcpy(last_sent, dpkt, (size_t)dlen);
-            // Met à jour la longueur du dernier paquet envoyé.
-            last_len = (size_t)dlen;
-
-            // Rinitialise le compteur de tentatives.
-            retries = 0;
-
-            // Si le nombre d'octets lus est inférieur à la taille de bloc -> c'est le dernier bloc de données.
-            if (rd < TFTP_BLOCK_SIZE) {
-                // Marque que le dernier bloc a été envoyé, il faut attendre l'ACK final.
-                last_block = true;
-                //printf("on est dans le bloc rd < 512\n");
-                // Incrémente le numéro de bloc à envoyer (pour l'ACK final).
-                next_block_to_send++;
-            } else {
-                // Incrémente le numéro de bloc à envoyer.
-                next_block_to_send++;
-            }
-        }
-        // Si l'ACK reçu est un doublon d'un ACK ancien (serveur n'a pas vu le dernier DATA).
-        else if (pv.block == (uint16_t)(expected_ack - 1)) {
-            // On ignore l'ACK dupliqué.
-        }
-        // Si l'ACK est inattendu.
-        else {
-            // On ignore l'ACK.
-        }
-
-        // Condition de fin pour le mode PUT:
-        // Quand le dernier paquet DATA (taille < 512) a été envoyé, on attend l'ACK correspondant.
-        // On vérifie si le dernier paquet envoyé était un DATA et s'il était de taille inférieure à un bloc complet.
-        tftp_packet_view_t last;
-        // Parse le dernier paquet envoyé.
-        if (tftp_parse_packet(last_sent, last_len, &last) == 0 &&
-            last.opcode == TFTP_OP_DATA &&
-            last.data_len < TFTP_BLOCK_SIZE)
-        {
-            // Si on reçoit l'ACK du même bloc que le dernier DATA envoyé, la transmission est terminée.
-            if (pv.opcode == TFTP_OP_ACK && pv.block == last.block) {
-                // Ferme le fichier local.
-                close(f);
-                // Retourne 0 pour indiquer un succès.
                 return 0;
             }
         }
+        else {
+            continue;
+        }
+
+        /* Envoyer le prochain DATA */
+        uint8_t data_buf[TFTP_BLOCK_SIZE];
+        ssize_t rd = read(f, data_buf, TFTP_BLOCK_SIZE);
+        if (rd < 0) {
+            perror("read");
+            close(f);
+            return -1;
+        }
+
+        uint8_t dpkt[4 + TFTP_BLOCK_SIZE];
+        int dlen = tftp_build_data(dpkt, sizeof(dpkt), next_to_send, data_buf, (size_t)rd);
+        if (dlen < 0) {
+            close(f);
+            return -1;
+        }
+
+        if (send_pkt(cfg->sockfd, &serv_tid, dpkt, (size_t)dlen) < 0) {
+            perror("sendto(DATA)");
+            close(f);
+            return -1;
+        }
+
+        memcpy(last_sent, dpkt, (size_t)dlen);
+        last_len = (size_t)dlen;
+        retries = 0;
+
+        expected_ack = next_to_send;
+        last_data_block = next_to_send;
+
+        if ((size_t)rd < TFTP_BLOCK_SIZE) {
+            last_data_sent = true;
+        }
+
+        next_to_send = next_block(next_to_send, bigfile_enabled);
     }
 }

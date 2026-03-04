@@ -60,6 +60,21 @@ static int read_u16(const uint8_t *buf, size_t len, size_t off, uint16_t *out)
     return 0;
 }
 
+/* ---------- ---------- ---------- */
+static int write_cstring(uint8_t *buf, size_t buf_len, size_t *off, const char *s, size_t max_len){
+    if(!buf || !off || !s) return -1;
+
+    size_t sl = strnlen(s, max_len);
+    size_t need = sl + 1;
+    if (*off + need > buf_len) return -1;
+
+    memcpy(buf + *off, s, sl);
+    *off += sl;
+    buf[(*off)++] = 0;
+    return 0;
+}
+/* ---------- ---------- ---------- */
+
 /**
  * @brief Lit une chaîne de caractères terminée par un octet nul depuis un buffer.
  *
@@ -110,8 +125,9 @@ static int read_cstring(const uint8_t *buf, size_t len, size_t *off,
  */
 static bool opcode_valid(uint16_t op)
 {
-    // Un opcode TFTP doit être dans la plage [1, 5].
-    return op >= 1 && op <= 5;
+    // Un opcode TFTP doit être dans la plage [1, 6].
+    // 6 AU LIEU DE 5 CAR LE RFC2347 INTRODUIT L'OPCODE 6 POUR LES OPTIONS.
+    return op >= 1 && op <= 6;
 }
 
 /* ---------- Fonctions de construction (packing) de paquets ---------- */
@@ -127,6 +143,8 @@ static bool opcode_valid(uint16_t op)
  * @param mode Le mode de transfert ("netascii" ou "octet").
  * @return La taille du paquet construit en octets, ou -1 en cas d'erreur.
  */
+
+/*
 int tftp_build_rrq(uint8_t *buf, size_t buf_len,
                    const char *filename, const char *mode)
 {
@@ -162,6 +180,15 @@ int tftp_build_rrq(uint8_t *buf, size_t buf_len,
     // Retourne la taille totale du paquet.
     return (int)off;
 }
+*/
+
+/* ---------- ---------- ---------- */
+int tftp_build_rrq(uint8_t *buf, size_t buf_len,
+                   const char *filename, const char *mode)
+{
+    return tftp_build_rrq_opts(buf, buf_len, filename, mode, NULL, 0);
+}
+/* ---------- ---------- ---------- */
 
 /**
  * @brief Construit un paquet de demande d'écriture (WRQ).
@@ -174,6 +201,7 @@ int tftp_build_rrq(uint8_t *buf, size_t buf_len,
  * @param mode Le mode de transfert ("netascii" ou "octet").
  * @return La taille du paquet construit en octets, ou -1 en cas d'erreur.
  */
+/*
 int tftp_build_wrq(uint8_t *buf, size_t buf_len,
                    const char *filename, const char *mode)
 {
@@ -200,6 +228,63 @@ int tftp_build_wrq(uint8_t *buf, size_t buf_len,
 
     return (int)off;
 }
+*/
+
+/* ---------- ---------- ---------- */
+int tftp_build_wrq(uint8_t *buf, size_t buf_len,
+                   const char *filename, const char *mode)
+{
+    return tftp_build_wrq_opts(buf, buf_len, filename, mode, NULL, 0);
+}
+
+int tftp_build_rrq_opts(uint8_t *buf, size_t buf_len, const char *filename, const char *mode, const tftp_option_kv_t *opts, size_t nopts){
+    if (!buf || !filename || !mode) return -1;
+    if (nopts > TFTP_MAX_OPTIONS) return -1;
+
+    if (write_u16(buf, buf_len, 0, (uint16_t)TFTP_OP_RRQ) < 0) return -1;
+
+    size_t off = 2;
+    if(write_cstring(buf, buf_len, &off, filename, TFTP_MAX_FILENAME) < 0) return -1;
+    if(write_cstring(buf, buf_len, &off, mode, TFTP_MAX_MODE) < 0) return -1;
+
+    for (size_t i = 0 ; i < nopts ; i++){
+        if(write_cstring(buf, buf_len, &off, opts[i].key, TFTP_MAX_OPT_KEY) < 0) return -1;
+        if(write_cstring(buf, buf_len, &off, opts[i].val, TFTP_MAX_OPT_VAL) < 0) return -1;
+    }
+    return (int)off;
+}
+
+int tftp_build_wrq_opts(uint8_t *buf, size_t buf_len, const char *filename, const char *mode, const tftp_option_kv_t *opts, size_t nopts){
+    if (!buf || !filename || !mode) return -1;
+    if (nopts > TFTP_MAX_OPTIONS) return -1;
+
+    if (write_u16(buf, buf_len, 0, (uint16_t)TFTP_OP_WRQ) < 0) return -1;
+
+    size_t off = 2;
+    if(write_cstring(buf, buf_len, &off, filename, TFTP_MAX_FILENAME) < 0) return -1;
+    if(write_cstring(buf, buf_len, &off, mode, TFTP_MAX_MODE) < 0) return -1;
+
+    for (size_t i = 0 ; i < nopts ; i++){
+        if(write_cstring(buf, buf_len, &off, opts[i].key, TFTP_MAX_OPT_KEY) < 0) return -1;
+        if(write_cstring(buf, buf_len, &off, opts[i].val, TFTP_MAX_OPT_VAL) < 0) return -1;
+    }
+    return (int)off;
+}
+
+int tftp_build_oack(uint8_t *buf, size_t buf_len, const tftp_option_kv_t *opts, size_t nopts){
+    if (!buf) return -1;
+    if (nopts > TFTP_MAX_OPTIONS) return -1;
+
+    if (write_u16(buf, buf_len, 0, (uint16_t)TFTP_OP_OACK) < 0) return -1;
+
+    size_t off = 2;
+    for (size_t i = 0 ; i < nopts ; i++){
+        if(write_cstring(buf, buf_len, &off, opts[i].key, TFTP_MAX_OPT_KEY) < 0) return -1;
+        if(write_cstring(buf, buf_len, &off, opts[i].val, TFTP_MAX_OPT_VAL) < 0) return -1;
+    }
+    return (int)off;
+}
+/* ---------- ---------- ---------- */
 
 /**
  * @brief Construit un paquet de données (DATA).
@@ -303,6 +388,29 @@ int tftp_build_error(uint8_t *buf, size_t buf_len,
     return (int)need;
 }
 
+/* ---------- ---------- ---------- */
+static int parse_options(const uint8_t *buf, size_t len, size_t *off, tftp_packet_view_t *out){
+    while(*off < len && out->options_count < TFTP_MAX_OPTIONS){
+        char k[TFTP_MAX_OPT_KEY];
+        char v[TFTP_MAX_OPT_VAL];
+
+        if(read_cstring(buf, len, off, k, sizeof(k)) < 0) return -1;
+        if(*off > len) return -1;
+        if(*off == len) return -1;
+
+        if(read_cstring(buf, len, off, v, sizeof(v)) < 0) return -1;
+
+        strncpy(out->options[out->options_count].key, k, TFTP_MAX_OPT_KEY - 1);
+        out->options[out->options_count].key[TFTP_MAX_OPT_KEY - 1] = '\0';
+        strncpy(out->options[out->options_count].val, v, TFTP_MAX_OPT_VAL - 1);
+        out->options[out->options_count].val[TFTP_MAX_OPT_VAL - 1] = '\0';
+
+        out->options_count++;
+    }
+    return 0;
+}
+/* ---------- ---------- ---------- */
+
 /* ---------- Fonction d'analyse (unpacking) de paquets ---------- */
 
 /**
@@ -326,6 +434,9 @@ int tftp_parse_packet(const uint8_t *buf, size_t len, tftp_packet_view_t *out)
     memset(out, 0, sizeof(*out));
     out->data = NULL; // Le pointeur de données est nul par défaut.
     out->data_len = 0;
+    /* ---------- ---------- ---------- */
+    out->options_count = 0;
+    /* ---------- ---------- ---------- */
 
     // Lit les deux premiers octets pour obtenir l'opcode.
     uint16_t op16 = 0;
@@ -344,6 +455,20 @@ int tftp_parse_packet(const uint8_t *buf, size_t len, tftp_packet_view_t *out)
         if (read_cstring(buf, len, &off, out->filename, sizeof(out->filename)) < 0) return -1;
         // Lit la chaîne du mode.
         if (read_cstring(buf, len, &off, out->mode, sizeof(out->mode)) < 0) return -1;
+
+        /* ---------- ---------- ---------- */
+        if (off < len){
+            if(parse_options(buf, len, &off, out) < 0) return -1;
+        }
+        /* ---------- ---------- ---------- */
+        return 0; // Succès.
+    }
+
+    if(out->opcode == TFTP_OP_OACK){
+        size_t off = 2; // Commence la lecture après l'opcode.
+        if(off < len){
+            if(parse_options(buf, len, &off, out) < 0) return -1;
+        }
         return 0; // Succès.
     }
 

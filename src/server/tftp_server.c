@@ -105,8 +105,73 @@ static int build_path(char *out, size_t out_len, const char *root, const char *f
         return (snprintf(out, out_len, "%s/%s", root, filename) < (int)out_len) ? 0 : -1; // Concatène avec un '/'.
 }
 
+/* ---------- ---------- ---------- */
+static uint16_t next_block(uint16_t cur, bool bigfile_enabled){
+    return bigfile_enabled ? tftp_bigfile_next(cur) : tftp_std_next(cur);
+}
+
+static uint16_t prev_expected(uint16_t expected, bool bigfile_enabled)
+{
+    if (!bigfile_enabled) return (uint16_t)(expected - 1);
+    return tftp_bigfile_prev_expected(expected);
+}
+
+static int server_send_oack_and_wait_ack0(const tftp_server_cfg_t *cfg, int sess_sock,
+                                         const struct sockaddr_in *client)
+{
+    (void)cfg;
+    tftp_option_kv_t oopts[1];
+    memset(oopts, 0, sizeof(oopts));
+    strncpy(oopts[0].key, "bigfile", TFTP_MAX_OPT_KEY - 1);
+    strncpy(oopts[0].val, "1", TFTP_MAX_OPT_VAL - 1);
+
+    uint8_t oack[256];
+    int olen = tftp_build_oack(oack, sizeof(oack), oopts, 1);
+    if (olen < 0) return -1;
+
+    uint8_t last_sent[256];
+    memcpy(last_sent, oack, (size_t)olen);
+    size_t last_len = (size_t)olen;
+
+    int retries = 0;
+    if (send_pkt(sess_sock, client, last_sent, last_len) < 0) return -1;
+
+    while (1) {
+        uint8_t rbuf[600];
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+
+        ssize_t n = recvfrom(sess_sock, rbuf, sizeof(rbuf), 0, (struct sockaddr*)&from, &fl);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                retries++;
+                if (retries > cfg->max_retries) return -1;
+                (void)send_pkt(sess_sock, client, last_sent, last_len);
+                continue;
+            }
+            return -1;
+        }
+
+        if (!same_peer(&from, client)) {
+            send_error(sess_sock, &from, TFTP_ERR_UNKNOWN_TID, "Unknown transfer ID");
+            continue;
+        }
+
+        tftp_packet_view_t pv;
+        if (tftp_parse_packet(rbuf, (size_t)n, &pv) < 0) continue;
+
+        if (pv.opcode == TFTP_OP_ERROR) return -1;
+
+        if (pv.opcode == TFTP_OP_ACK && pv.block == 0) {
+            return 0;
+        }
+        /* ignore other packets */
+    }
+}
+/* ---------- ---------- ---------- */
+
 // Gère une requête de lecture (RRQ) d'un client.
-static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename)
+static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename, bool bigfile_enabled)
 {
     char path[1024]; // Buffer pour stocker le chemin complet du fichier.
     if (build_path(path, sizeof(path), cfg->root_dir, filename) < 0) { // Construit le chemin.
@@ -159,6 +224,16 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         }
         return -1; // Retourne une erreur.
     }
+
+    /* ---------- ---------- ---------- */
+    if (bigfile_enabled){
+        if(server_send_oack_and_wait_ack0(cfg, sess_sock, client) < 0){
+            fclose(f);
+            tftp_release_file_lock(file_lock, filename, "RRQ");
+            return -1;
+        }
+    }
+    /*---------- ---------- ---------- */
 
     uint16_t block = 1; // Initialise le numéro de bloc à 1.
     int retries = 0; // Initialise le compteur de tentatives de retransmission.
@@ -284,12 +359,14 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
             return 0; // Le transfert est terminé avec succès.
         }
 
-        block++; // Incrémente le numéro de bloc pour le prochain envoi.
+        /* ---------- ---------- ---------- */
+        block = next_block(block, bigfile_enabled); 
+        /* ---------- ---------- ---------- */
     }
 }
 
 // Gère une requête d'écriture (WRQ) d'un client.
-static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename)
+static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, const char *filename, bool bigfile_enabled)
 {
     char path[1024]; // Buffer pour stocker le chemin complet du fichier.
     if (build_path(path, sizeof(path), cfg->root_dir, filename) < 0) { // Construit le chemin.
@@ -339,25 +416,43 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         return -1; // Retourne une erreur.
     }
 
-    // envoyer l'ACK initial (ACK 0) pour démarrer le transfert.
-    uint8_t last_ack[4]; // Buffer pour le paquet ACK.
-    int alen = tftp_build_ack(last_ack, sizeof(last_ack), 0); // Construit l'ACK 0.
-    if (alen < 0) { // Si la construction de l'ACK échoue.
-        fclose(f); // Ferme le fichier.
+    uint8_t last_resp[256];
+    size_t last_resp_len = 0;
+    int retries = 0;
 
-        /* ---------- ---------- ---------- ---------- */
-        // Libérer le verrou une fois le transfert terminé
-        tftp_release_file_lock(file_lock, filename, "WRQ");
-        /* ---------- ---------- ---------- ---------- */
+    uint16_t expected = 1;
 
-        return -1; // Retourne une erreur.
+    if(bigfile_enabled){
+        // send OACK and then wait DATA(1)
+        tftp_option_kv_t oopts[1];
+        memset(oopts, 0, sizeof(oopts));
+        strncpy(oopts[0].key, "bigfile", TFTP_MAX_OPT_KEY - 1);
+        strncpy(oopts[0].val, "1", TFTP_MAX_OPT_VAL - 1);
+
+        int olen = tftp_build_oack(last_resp, sizeof(last_resp), oopts, 1);
+        if (olen < 0) {
+            fclose(f);
+            pthread_rwlock_unlock(file_lock);
+            return -1;
+        }
+        last_resp_len = (size_t)olen;
+        (void)send_pkt(sess_sock, client, last_resp, last_resp_len);
+    } else {
+        // send standard ACK(0)
+        int alen = tftp_build_ack(last_resp, sizeof(last_resp), 0); // Construit l'ACK 0.
+        if (alen < 0) { // Si la construction de l'ACK échoue.
+            fclose(f); // Ferme le fichier.
+
+            /* ---------- ---------- ---------- ---------- */
+            // Libérer le verrou une fois le transfert terminé
+            tftp_release_file_lock(file_lock, filename, "WRQ");
+            /* ---------- ---------- ---------- ---------- */
+
+            return -1; // Retourne une erreur.
+        }
+        last_resp_len = (size_t)alen;
+        (void)send_pkt(sess_sock, client, last_resp, last_resp_len);
     }
-    size_t last_len = (size_t)alen; // Stocke la longueur de l'ACK.
-    (void)send_pkt(sess_sock, client, last_ack, last_len); // Envoie l'ACK 0.
-	  printf("ACK envoyé\n"); // Affiche un message de débogage.
-    uint16_t expected = 1; // Le premier bloc de données attendu est le numéro 1.
-    int block_received = 0; // Compteur pour le nombre de blocs de données reçus.
-    int retries = 0; // Initialise le compteur de tentatives de retransmission.
 
     while (1) { // Boucle infinie pour recevoir les blocs de données.
         uint8_t rbuf[4 + TFTP_BLOCK_SIZE]; // Buffer pour recevoir le paquet DATA.
@@ -376,9 +471,11 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
                     tftp_release_file_lock(file_lock, filename, "WRQ");
                     /* ---------- ---------- ---------- ---------- */
 
+                    remove(path);
+
                     return -1; // Abandonne la transmission.
                 }
-                (void)send_pkt(sess_sock, client, last_ack, last_len); // Retransmet le dernier ACK.
+                (void)send_pkt(sess_sock, client, last_resp, last_resp_len); // Retransmet le dernier ACK.
                 continue; // Recommence la boucle d'attente.
             }
             fclose(f); // Ferme le fichier en cas d'autre erreur.
@@ -387,6 +484,8 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
             // Libérer le verrou en cas d'autre erreur réseau
             tftp_release_file_lock(file_lock, filename, "WRQ");
             /* ---------- ---------- ---------- ---------- */
+
+            remove(path);
 
             return -1; // Retourne une erreur.
         }
@@ -408,82 +507,53 @@ static int serve_wrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
             tftp_release_file_lock(file_lock, filename, "WRQ");
             /* ---------- ---------- ---------- ---------- */
 
+            remove(path);
             return -1; // Termine la session.
         }
 
         if (pv.opcode != TFTP_OP_DATA) continue; // Si ce n'est pas un paquet DATA, l'ignore.
 
-        
+        // Enforce never using DATA bloc 0
+        if(pv.block == 0) continue;
 
-        if (pv.block == expected) { // Si c'est le bloc de données attendu.
-            //int data_size = n - 4;
-            if (block_received > 65335){ // Vérifie si le fichier n'est pas trop volumineux.
-                fclose(f); // Ferme le fichier.
-
-                /* ---------- ---------- ---------- ---------- */
-                // Libérer le verrou en cas de fichier trop grand
-                tftp_release_file_lock(file_lock, filename, "WRQ");
-                /* ---------- ---------- ---------- ---------- */
-
-                send_error(sess_sock, client, TFTP_ERR_ILLEGAL_OP, "File too big (max 32MB)"); // Envoie une erreur de fichier trop grand.
-                remove(path); // Supprime le fichier partiel.
-                return -1; // Retourne une erreur.
-            }
-
-            // écrire les données dans le fichier.
-
-            if (pv.data_len > 0) { // S'il y a des données à écrire.
-                size_t w = fwrite(pv.data, 1, pv.data_len, f); // Écrit les données dans le fichier.
-                if (w != pv.data_len) { // Si l'écriture échoue (disque plein, etc.).
-                    fclose(f); // Ferme le fichier.
-
-                    /* ---------- ---------- ---------- ---------- */
-                    // Libérer le verrou en cas d'erreur d'écriture
-                        tftp_release_file_lock(file_lock, filename, "WRQ");
-                    /* ---------- ---------- ---------- ---------- */
-
-                    send_error(sess_sock, client, TFTP_ERR_DISK_FULL, "Write failed"); // Envoie une erreur de disque plein.
-                    return -1; // Retourne une erreur.
+        if(pv.block == expected){
+            if(pv.data_len > 0){
+                size_t w = fwrite(pv.data, 1, pv.data_len, f);
+                if(w != pv.data_len){
+                    fclose(f);
+                    tftp_release_file_lock(file_lock, filename, "WRQ");
+                    send_error(sess_sock, client, TFTP_ERR_DISK_FULL, "Write failed");
+                    remove(path);
+                    return -1;
                 }
             }
 
-            // Envoie l'ACK pour le bloc reçu.
-            int ackn = tftp_build_ack(last_ack, sizeof(last_ack), pv.block); // Construit l'ACK.
-            if (ackn < 0) { 
-                fclose(f); 
-
-                /* ---------- ---------- ---------- ---------- */
-                // Libérer le verrou en cas d'erreur de construction de l'ACK
+            uint8_t ack[4];
+            int ackn = tftp_build_ack(ack, sizeof(ack), pv.block);
+            if (ackn < 0) {
+                fclose(f);
                 tftp_release_file_lock(file_lock, filename, "WRQ");
-                /* ---------- ---------- ---------- ---------- */
+                remove(path);
+                return -1;
+            }
 
-                return -1; 
-            } // Gère l'échec de construction de l'ACK.
-            last_len = (size_t)ackn; // Met à jour la taille du dernier ACK.
+            memcpy(last_resp, ack, (size_t)ackn);
+            last_resp_len = (size_t)ackn;
+            (void)send_pkt(sess_sock, client, last_resp, last_resp_len);
 
-            (void)send_pkt(sess_sock, client, last_ack, last_len); // Envoie l'ACK.
-	          printf("ACK %d envoyé\n", pv.block); // Affiche un message de débogage.
-            retries = 0; // Réinitialise les tentatives.
-            expected++; // Incrémente le numéro du bloc attendu.
-            block_received++; // Incrémente le compteur de blocs reçus.
-
-            // Si le dernier paquet DATA contenait moins de 512 octets, c'est la fin du transfert.
+            retries = 0;
+            expected = next_block(expected, bigfile_enabled);
             if (pv.data_len < TFTP_BLOCK_SIZE) {
-                fclose(f); // Ferme le fichier.
-
-                /* ---------- ---------- ---------- ---------- */
-                // Libérer le verrou une fois le transfert terminé
+                fclose(f);
                 tftp_release_file_lock(file_lock, filename, "WRQ");
-                /* ---------- ---------- ---------- ---------- */
-
-                return 0; // Transfert terminé avec succès.
+                return 0;
+            }
+        } else {
+            uint16_t prev = prev_expected(expected, bigfile_enabled);
+            if(pv.block == prev){
+                (void)send_pkt(sess_sock, client, last_resp, last_resp_len);
             }
         }
-        else if (pv.block == (uint16_t)(expected - 1)) { // Si c'est un paquet DATA dupliqué.
-            // Renvoie simplement le dernier ACK pour re-confirmer.
-            (void)send_pkt(sess_sock, client, last_ack, last_len);
-        }
-        // sinon, c'est un bloc inattendu (ni celui attendu, ni le précédent), donc on l'ignore.
     }
 }
 
@@ -498,18 +568,26 @@ static void* handle_client_thread(void *arg)
     struct sockaddr_in client = args->client_addr;
     tftp_packet_view_t pv = args->request;
     const tftp_server_cfg_t *cfg = args->cfg;
+
+    /* ---------- ---------- ---------- */
+    bool want_bigfile = args->want_bigfile;
+    /* ---------- ---------- ---------- */
     
     /* Libérer la mémoire des arguments (on a copié ce dont on a besoin) */
     free(args);
+
+    /* ---------- ---------- ---------- */
+    bool bigfile_enabled = want_bigfile;
+    /* ---------- ---------- ---------- */
     
     /* Traiter la requête en fonction du type */
     if (pv.opcode == TFTP_OP_RRQ) {
         printf("RRQ reçu\n");
-        (void)serve_rrq(cfg, sess_sock, &client, pv.filename);
+        (void)serve_rrq(cfg, sess_sock, &client, pv.filename, bigfile_enabled);
     }
     else if (pv.opcode == TFTP_OP_WRQ) {
         printf("WRQ reçu\n");
-        (void)serve_wrq(cfg, sess_sock, &client, pv.filename);
+        (void)serve_wrq(cfg, sess_sock, &client, pv.filename, bigfile_enabled);
     }
     else {
         send_error(sess_sock, &client, TFTP_ERR_ILLEGAL_OP, "Unsupported operation");
@@ -517,7 +595,6 @@ static void* handle_client_thread(void *arg)
     
     /* Fermer la socket de session */
     close(sess_sock);
-    
     return NULL;
 }
 /* ---------- ---------- ---------- ---------- ---------- */
@@ -559,6 +636,11 @@ int tftp_server_run(const tftp_server_cfg_t *cfg)
             send_error(cfg->sockfd, &client, TFTP_ERR_ACCESS_VIOLATION, "Unsafe filename");
             continue; // Ignore la requête.
         }
+
+        bool want_bigfile = false;
+        const char *bf = tftp_get_option_value(&pv, "bigfile");
+        if(bf && strcmp(bf, "1") == 0) want_bigfile = true;
+        
 
         // Crée une nouvelle socket pour la session de transfert (TID du serveur).
         int sess = net_udp_socket();
@@ -602,6 +684,7 @@ int tftp_server_run(const tftp_server_cfg_t *cfg)
         thread_args->client_len = clen;
         thread_args->request = pv;  /* Copie de la structure */
         thread_args->cfg = cfg;
+        thread_args->want_bigfile = want_bigfile;
         
         /* Créer un thread pour gérer ce client */
         pthread_t tid;
