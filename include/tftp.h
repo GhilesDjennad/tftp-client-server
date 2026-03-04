@@ -25,7 +25,7 @@
 /* Options (RFC2347)*/
 #define TFTP_MAX_OPTIONS         8 /* Nombre maximum d'options TFTP supportées dans un paquet RRQ/WRQ. */
 #define TFTP_MAX_OPT_KEY        32 /* Taille maximale du nom d'une option. */
-#define TFTP_MAX_OPT_VAL        64 /* Taille maximale de la valeur d'une option.
+#define TFTP_MAX_OPT_VAL        64 /* Taille maximale de la valeur d'une option. */
 /* ---------- ---------- ---------- */
 
 #define TFTP_MAX_PACKET_SIZE    (4 + TFTP_BLOCK_SIZE) /* Taille maximale d'un paquet DATA (2 octets opcode, 2 octets block#, 512 octets data). */
@@ -84,7 +84,7 @@ typedef struct {
     /* ---------- ---------- ---------- */
     /* Champs spécifiques aux paquets OACK. */
     tftp_option_kv_t options[TFTP_MAX_OPTIONS]; /* Tableau pour stocker les options négociées (RFC2347). */
-    size_t options_count; /* Le nombre d'options présentes dans le paquet OACK.
+    size_t options_count; /* Le nombre d'options présentes dans le paquet OACK. */
     /* ---------- ---------- ---------- */
 
 } tftp_packet_view_t; /* Définit un type pour la vue analysée d'un paquet TFTP. */
@@ -145,7 +145,9 @@ int tftp_client_get(const tftp_client_cfg_t *cfg, /* Pointeur vers la configurat
                     int port, /* Le port du serveur TFTP. */
                     const char *remote_file, /* Le nom du fichier sur le serveur. */
                     const char *local_file, /* Le nom sous lequel enregistrer le fichier localement. */
-                    int want_bigfile); 
+                    int want_bigfile, /* Pour savoir si le client veut un bigfile */
+                    int want_windowsize, /* Pour savoir si le client veut windowsize */
+                    int windowsize_value); /* Pour la valeur souhaitée pour windosize */
 
 /* Fonction pour l'envoi de fichiers (PUT). */
 int tftp_client_put(const tftp_client_cfg_t *cfg, /* Pointeur vers la configuration du client. */
@@ -153,7 +155,9 @@ int tftp_client_put(const tftp_client_cfg_t *cfg, /* Pointeur vers la configurat
                     int port, /* Le port du serveur TFTP. */
                     const char *local_file, /* Le nom du fichier local à envoyer. */
                     const char *remote_file, /* Le nom sous lequel enregistrer le fichier sur le serveur. */
-                    int want_bigfile);
+                    int want_bigfile, /* Pour savoir si le client veut un bigfile */
+                    int want_windowsize, /* Pour savoir si le client veut windowsize */
+                    int windowsize_value); /* Pour la valeur souhaitée pour windosize */
 
 /* Définition de la structure de configuration pour le serveur TFTP. */
 typedef struct {
@@ -173,6 +177,8 @@ typedef struct {
     tftp_packet_view_t request; /* La requête initiale. */
     const tftp_server_cfg_t *cfg; /* Pointeur vers la configuration du serveur. */ 
     bool want_bigfile; /* Indique si le client a demandé une option de transfert de fichier de grande taille (RFC2347). */ 
+    int want_windowsize; /* Indique si le client a demandé une option windowsize */
+    int windowsize_value; /* Indique la valeur du windowsize que le client a demandé */
 } tftp_client_thread_args_t; 
 
 /* Structure pour gérer les rwlock par fichier (liste chaînée) */

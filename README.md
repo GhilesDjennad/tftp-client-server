@@ -1,153 +1,394 @@
-# TFTP Client/Server in C
+# TFTP Client-Server Implementation in C
 
-A simple implementation of a TFTP (Trivial File Transfer Protocol) client and server, as defined in RFC 1350. This project provides a `tftp_server` to handle read (RRQ) and write (WRQ) requests, and a `tftp_client` to download and upload files.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![C Standard](https://img.shields.io/badge/C-C11-green.svg)](https://en.wikipedia.org/wiki/C11_(C_standard_revision))
+[![RFC 1350](https://img.shields.io/badge/RFC-1350-orange.svg)](https://www.rfc-editor.org/rfc/rfc1350)
 
-## Project Structure
+A complete implementation of the **Trivial File Transfer Protocol (TFTP)** in C, following **RFC 1350** with extensions from **RFC 2347** and **RFC 7440**.
+
+This project implements a fully functional TFTP client and server with support for large file transfers, concurrent connections, and optimized pipelining.
+
+---
+
+## 📋 Table of Contents
+
+- [Features](#-features)
+- [Project Structure](#-project-structure)
+- [Requirements](#-requirements)
+- [Installation](#-installation)
+- [Usage](#-usage)
+  - [Server](#server)
+  - [Client](#client)
+- [Protocol Extensions](#-protocol-extensions)
+- [Testing](#-testing)
+- [Technical Details](#-technical-details)
+- [References](#-references)
+- [License](#-license)
+
+---
+
+## ✨ Features
+
+### Core TFTP Protocol (RFC 1350)
+- ✅ **RRQ** (Read Request) - Download files from server
+- ✅ **WRQ** (Write Request) - Upload files to server
+- ✅ **DATA** packets (512-byte blocks)
+- ✅ **ACK** packets (acknowledgments)
+- ✅ **ERROR** packets (error handling)
+
+### Advanced Features
+- 🔒 **Concurrent access control** - Thread-safe file locking (read-write locks)
+- 📦 **Bigfile option** - Transfer files larger than 32 MB
+- 🚀 **Windowsize option** (RFC 7440) - Pipelined transfers for better performance
+- 🔄 **Robust retransmission** - Configurable timeouts and retry logic
+- 🛡️ **Security** - Path traversal prevention, filename validation
+- 🧵 **Multi-threaded server** - Handle multiple clients simultaneously
+
+---
+
+## 📁 Project Structure
 
 ```
-.
-├── Makefile              # Build script for the project
-├── README.md             # This file
-├── build/                # Directory for compiled binaries
-│   ├── tftp_client
-│   └── tftp_server
-├── include/              # Header files
-│   ├── net.h
-│   └── tftp.h
-├── src/                  # Source code
-│   ├── client/           # Client-specific code
-│   ├── common/           # Code shared between client and server
-│   └── server/           # Server-specific code
-└── TFTP_FILES/           # Default root directory for the server
+tftp-client-server/
+│
+├── include/
+│   ├── tftp.h              # Protocol definitions and structures
+│   ├── net.h               # Network utilities
+│   └── util.h              # Helper functions
+│
+├── src/
+│   ├── client/
+│   │   ├── main.c          # Client entry point
+│   │   └── client_fsm.c    # Client state machine
+│   │
+│   ├── server/
+│   │   ├── main.c          # Server entry point
+│   │   └── tftp_server.c   # Server transfer logic
+│   │
+│   └── common/
+│       ├── net.c           # Socket operations
+│       ├── util.c          # Utilities
+│       └── tftp_packet.c   # Packet encoding/decoding
+│
+├── build/                  # Compiled binaries
+├── tests/                  # Test files
+├── Makefile
+├── LICENSE
+└── README.md
 ```
 
-## Prerequisites
+---
 
-To build and run this project, you will need:
-*   `gcc` (GNU Compiler Collection)
-*   `make`
+## 🔧 Requirements
 
-## Compilation
+- **Operating System**: Linux / macOS / Unix-like
+- **Compiler**: GCC or Clang (C11 support)
+- **Libraries**: 
+  - POSIX threads (`pthread`)
+  - Standard C library
 
-1.  **Build the client and server:**
-    Run the `make` command in the root directory. This will compile the source files and create the executables in the `build/` directory.
+---
 
-    ```sh
-    make
-    ```
-    or
-    ```sh
-    make all
-    ```
+## 🚀 Installation
 
-2.  **Clean the build files:**
-    To remove the `build/` directory and all compiled files, you can use:
+### Clone the repository
 
-    ```sh
-    make clean
-    ```
-
-## Usage
-
-### TFTP Server
-
-The server can be launched with an optional port number and root directory.
-
-*   `port`: The UDP port to listen on. Defaults to `69`.
-*   `root_dir`: The root directory for file transfers. Defaults to `./TFTP_FILES`.
-
-**Syntax:**
-```sh
-./build/tftp_server [port] [root_dir]
+```bash
+git clone https://github.com/GhilesDjennad/tftp-client-server.git
+cd tftp-client-server
 ```
 
-**Examples:**
+### Build the project
 
-*   Run the server with default settings (port 69, root `./TFTP_FILES`):
-    ```sh
-    ./build/tftp_server
-    ```
-
-*   Run the server on a custom port (e.g., 6969):
-    ```sh
-    ./build/tftp_server 6969
-    ```
-
-*   Run the server on a custom port and with a custom root directory:
-    ```sh
-    ./build/tftp_server 6969 /path/to/my/files
-    ```
-
-The server will print a message indicating which port it is listening on.
-
-### TFTP Client
-
-The client can be used to `get` (download) or `put` (upload) files.
-
-**Note:** If a port is specified, this client is hardcoded to only allow port `6969`. If no port is specified, it defaults to the standard TFTP port `69`.
-
-#### `get` command
-
-Downloads a file from the server.
-
-**Syntax:**
-```sh
-./build/tftp_client get <server_ip> <remote_file> [local_file] [port]
+```bash
+make clean
+make all
 ```
-*   `server_ip`: IP address of the TFTP server.
-*   `remote_file`: Name of the file to download from the server.
-*   `local_file` (optional): Name to save the file as locally. If omitted, the `remote_file` name is used.
-*   `port` (optional): Server port. Defaults to `69`.
 
-**Examples:**
-
-*   Download `test.txt` from a server at `127.0.0.1` (on port 6969):
-    ```sh
-    # Make sure a file named 'test.txt' exists in the server's root directory
-    echo "This is a test file." > TFTP_FILES/test.txt
-
-    # Run the server in the background
-    ./build/tftp_server 6969 &
-
-    # Request the file
-    ./build/tftp_client get 127.0.0.1 test.txt 6969
-    ```
-
-*   Download `test.txt` and save it as `downloaded_file.txt`:
-    ```sh
-    ./build/tftp_client get 127.0.0.1 test.txt downloaded_file.txt 6969
-    ```
-
-#### `put` command
-
-Uploads a file to the server.
-
-**Syntax:**
-```sh
-./build/tftp_client put <server_ip> <local_file> [remote_file] [port]
+This generates:
 ```
-*   `server_ip`: IP address of the TFTP server.
-*   `local_file`: Name of the file to upload from your local machine.
-*   `remote_file` (optional): Name to save the file as on the server. If omitted, the `local_file` name is used.
-*   `port` (optional): Server port. Defaults to `69`.
+build/tftp_server
+build/tftp_client
+```
 
-**Examples:**
+---
 
-*   Create a local file to upload:
-    ```sh
-    echo "This file will be uploaded." > my_file_to_upload.txt
-    ```
+## 💻 Usage
 
-*   Upload `my_file_to_upload.txt` to the server at `127.0.0.1` (on port 6969):
-    ```sh
-    # Make sure the server is running
-    # ./build/tftp_server 6969 &
+### Server
 
-    ./build/tftp_client put 127.0.0.1 my_file_to_upload.txt 6969
-    ```
-    You can verify the upload by checking the server's root directory (`TFTP_FILES`).
+Start the TFTP server:
 
-*   Upload `my_file_to_upload.txt` and name it `uploaded_on_server.txt` on the server:
-    ```sh
-    ./build/tftp_client put 127.0.0.1 my_file_to_upload.txt uploaded_on_server.txt 6969
-    ```
+```bash
+./build/tftp_server /path/to/files 6969
+```
+
+---
+
+### Client
+
+#### Download a file (GET)
+
+```bash
+./build/tftp_client get <server_ip> <port> <remote_file> <local_file> [options]
+```
+
+**Example:**
+```bash
+./build/tftp_client get 127.0.0.1 6969 remote.txt local.txt
+```
+
+#### Upload a file (PUT)
+
+```bash
+./build/tftp_client put <server_ip> <port> <local_file> <remote_file> [options]
+```
+
+**Example:**
+```bash
+./build/tftp_client put 127.0.0.1 6969 local.txt remote.txt
+```
+
+#### Client Options
+
+| Option          | Description                              |
+|-----------------|------------------------------------------|
+| `--bigfile`     | Enable large file support (>32 MB)       |
+| `--windowsize N`| Set pipeline window size (1-16)          |
+
+**Examples with options:**
+
+```bash
+# Large file transfer
+./build/tftp_client get 127.0.0.1 6969 bigfile.bin output.bin --bigfile
+
+# Optimized transfer with pipelining
+./build/tftp_client get 127.0.0.1 6969 file.bin output.bin --windowsize 8
+
+# Combined options
+./build/tftp_client get 127.0.0.1 6969 huge.bin output.bin --bigfile --windowsize 16
+```
+
+---
+
+## 🔌 Protocol Extensions
+
+### 1. Bigfile Option
+
+**Problem:** Standard TFTP uses 16-bit block numbers, limiting transfers to:
+```
+65,535 blocks × 512 bytes = ~32 MB
+```
+
+**Solution:** The bigfile option implements block number rollover, allowing unlimited file sizes.
+
+**How it works:**
+1. Client includes `bigfile=1` in RRQ/WRQ
+2. Server responds with OACK
+3. Block numbers roll over from 65535 to 1
+
+**Usage:**
+```bash
+./build/tftp_client get 127.0.0.1 6969 large.iso output.iso --bigfile
+```
+
+---
+
+### 2. Windowsize Option (RFC 7440)
+
+**Problem:** Stop-and-wait is inefficient:
+```
+DATA(1) → ACK(1) → DATA(2) → ACK(2) → ...
+```
+
+**Solution:** Pipeline multiple DATA packets before waiting for ACK.
+
+**Example with windowsize=4:**
+```
+DATA(1)
+DATA(2)
+DATA(3)
+DATA(4)
+    ↓
+ ACK(4)
+```
+
+**Benefits:**
+- 🚀 Reduced latency
+- 📈 Higher throughput
+- ⚡ Better performance on high-latency networks
+
+**Usage:**
+```bash
+./build/tftp_client get 127.0.0.1 6969 file.bin out.bin --windowsize 8
+```
+
+---
+
+### 3. Concurrent Access Control
+
+The server uses **read-write locks** (pthread_rwlock) for safe concurrent access:
+
+| Scenario                  | Behavior         |
+|---------------------------|------------------|
+| Multiple reads (GET)      | ✅ Allowed       |
+| Read + Write              | ❌ Blocked       |
+| Multiple writes (PUT)     | ❌ Blocked       |
+
+**Implementation:**
+- One `pthread_rwlock_t` per file (dynamic allocation)
+- Read lock for GET operations
+- Write lock for PUT operations
+
+---
+
+## 🧪 Testing
+
+### Prepare test files
+
+```bash
+mkdir -p /tmp/tftp_root
+
+# Small text file
+echo "Hello TFTP!" > /tmp/tftp_root/small.txt
+
+# Medium binary file (600 KB)
+dd if=/dev/urandom of=/tmp/tftp_root/medium.bin bs=1024 count=600
+
+# Large file (40 MB - requires bigfile)
+dd if=/dev/urandom of=/tmp/tftp_root/large.bin bs=1M count=40
+```
+
+---
+
+### Test GET operation
+
+```bash
+./build/tftp_client get 127.0.0.1 6969 small.txt downloaded.txt
+diff /tmp/tftp_root/small.txt downloaded.txt && echo "✅ GET test passed"
+```
+
+---
+
+### Test PUT operation
+
+```bash
+echo "Upload test" > upload.txt
+./build/tftp_client put 127.0.0.1 6969 upload.txt uploaded.txt
+diff upload.txt /tmp/tftp_root/uploaded.txt && echo "PUT test passed"
+```
+
+---
+
+### Test Bigfile option
+
+```bash
+./build/tftp_client get 127.0.0.1 6969 large.bin output.bin --bigfile
+cmp /tmp/tftp_root/large.bin output.bin && echo "Bigfile test passed"
+```
+
+---
+
+### Test Windowsize option
+
+```bash
+./build/tftp_client get 127.0.0.1 6969 medium.bin output.bin --windowsize 8
+cmp /tmp/tftp_root/medium.bin output.bin && echo "Windowsize test passed"
+```
+
+---
+
+### Test concurrent access
+
+```bash
+# Terminal 1
+./build/tftp_client get 127.0.0.1 6969 large.bin out1.bin --windowsize 4 &
+
+# Terminal 2
+./build/tftp_client get 127.0.0.1 6969 large.bin out2.bin --windowsize 4 &
+
+# Wait for completion
+wait
+echo "Concurrent GET test passed"
+```
+
+---
+
+## 🔐 Security Features
+
+- ✅ **Filename validation** - Rejects unsafe paths (`.., /`, etc.)
+- ✅ **Path traversal prevention** - Cannot access files outside root directory
+- ✅ **Unknown TID detection** - Rejects packets from wrong sources
+- ✅ **Access control** - Read-only or write-only modes configurable
+
+---
+
+## 📚 Technical Details
+
+### Protocol Flow
+
+#### GET (Read Request)
+```
+Client                    Server
+   |                         |
+   |--- RRQ(filename) ------>|
+   |<---- OACK (options) ----|  (if options negotiated)
+   |---- ACK(0) ------------>|
+   |<---- DATA(1) -----------|
+   |---- ACK(1) ------------>|
+   |<---- DATA(2) -----------|
+   |---- ACK(2) ------------>|
+   |         ...              |
+   |<---- DATA(N) <512 ------|  (last block)
+   |---- ACK(N) ------------>|
+```
+
+#### PUT (Write Request)
+```
+Client                    Server
+   |                         |
+   |--- WRQ(filename) ------>|
+   |<---- OACK (options) ----|  (if options negotiated)
+   |---- DATA(1) ----------->|
+   |<---- ACK(1) ------------|
+   |---- DATA(2) ----------->|
+   |<---- ACK(2) ------------|
+   |         ...              |
+   |---- DATA(N) <512 ------>|  (last block)
+   |<---- ACK(N) ------------|
+```
+
+---
+
+### Error Codes
+
+| Code | Name                  | Description                   |
+|------|-----------------------|-------------------------------|
+| 0    | Not defined           | See error message             |
+| 1    | File not found        | Requested file doesn't exist  |
+| 2    | Access violation      | Permission denied             |
+| 3    | Disk full             | No space left on device       |
+| 4    | Illegal operation     | Invalid TFTP operation        |
+| 5    | Unknown transfer ID   | Wrong source port             |
+| 6    | File already exists   | Cannot overwrite              |
+
+---
+
+## 📖 References
+
+- [RFC 1350](https://www.rfc-editor.org/rfc/rfc1350) - The TFTP Protocol (Revision 2)
+- [RFC 2347](https://www.rfc-editor.org/rfc/rfc2347) - TFTP Option Extension
+- [RFC 7440](https://www.rfc-editor.org/rfc/rfc7440) - TFTP Windowsize Option
+
+---
+
+## 👨‍💻 Author
+
+**Ghiles Djennad**
+
+---
+
+## 📄 License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+

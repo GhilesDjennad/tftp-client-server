@@ -23,9 +23,9 @@ static void usage(const char *prog)
         // Chaîne de format pour les instructions d'utilisation.
         "Usage:\n"
         // Utilisation pour la commande 'get'.
-        "  %s get <server_ip> <remote_file> [local_file] [port] [--bigfile]\n"
+        "  %s get <server_ip> <remote_file> [local_file] [port] [--bigfile] [--windowsize <N>]\n"
         // Utilisation pour la commande 'put'.
-        "  %s put <server_ip> <local_file>  [remote_file] [port] [--bigfile]\n",
+        "  %s put <server_ip> <local_file>  [remote_file] [port] [--bigfile] [--windowsize <N>]\n",
         // Le nom du programme.
         prog, prog);
 // Fin de la fonction usage.
@@ -58,6 +58,10 @@ static int is_number(const char *s)
 static int is_bigfile_flag(const char *s){
     return s && strcmp(s, "--bigfile") == 0;
 }
+
+static int is_windowsize_flag(const char *s){
+    return s && strcmp(s, "--windowsize") == 0;
+}
 /* ---------- ---------- ---------- */
 
 // Début de la fonction principale du programme.
@@ -77,11 +81,27 @@ int main (int argc, char *argv[]){
 
     /* ---------- ---------- ---------- */
     int want_bigfile = 0;
+    int want_windowsize = 0;
+    int windowsize_value = 1;
 
-    // Si le dernier argument est --bigfile, on l'enlève
-    if(argc >= 2 && is_bigfile_flag(argv[argc - 1])){
-        want_bigfile = 1;
-        argc--;
+    /* Parse depuis la fin : --bigfile / --windowsize N */
+    while(argc > 1){
+        if(is_bigfile_flag(argv[argc - 1])){
+            want_bigfile = 1;
+            argc--;
+            continue;
+        }
+        if(argc >= 3 && is_windowsize_flag(argv[argc - 2]) && is_number(argv[argc - 1])){
+            want_windowsize = 1;
+            windowsize_value = atoi(argv[argc - 1]);
+            if(windowsize_value <= 0){
+                fprintf(stderr, "Error: windowsize must be > 0\n");
+                return 1;
+            }
+            argc -=2;
+            continue;
+        }
+        break;
     }
     /* ---------- ---------- ---------- */
 
@@ -159,7 +179,8 @@ int main (int argc, char *argv[]){
 		    return 1;
 		}
             // Appelle la fonction client TFTP pour obtenir le fichier.
-    		ret = tftp_client_get(&cfg, server_ip, port, remote, local, want_bigfile);
+        fprintf(stderr, "DEBUG: get: want_bigfile=%d want_windowsize=%d windowsize_value=%d\n", want_bigfile, want_windowsize, windowsize_value);
+        ret = tftp_client_get(&cfg, server_ip, port, remote, local, want_bigfile, want_windowsize, windowsize_value);
         // Sinon, vrifie si le mode est 'put'.
     	}else if (strcmp(mode, "put") == 0) {
             // Vrifie le nombre correct d'arguments pour 'put'.
@@ -185,7 +206,8 @@ int main (int argc, char *argv[]){
 		    return 1;
 		}
             // Appelle la fonction client TFTP pour envoyer le fichier.
-    		ret = tftp_client_put(&cfg, server_ip, port, local, remote, want_bigfile);
+        fprintf(stderr, "DEBUG: put: want_bigfile=%d want_windowsize=%d windowsize_value=%d\n", want_bigfile, want_windowsize, windowsize_value);
+        ret = tftp_client_put(&cfg, server_ip, port, local, remote, want_bigfile, want_windowsize, windowsize_value);
         // Si le mode n'est ni 'get' ni 'put'.
     	}else{
             // Affiche les instructions d'utilisation.
