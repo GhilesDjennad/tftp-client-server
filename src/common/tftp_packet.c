@@ -201,36 +201,7 @@ int tftp_build_rrq(uint8_t *buf, size_t buf_len,
  * @param mode Le mode de transfert ("netascii" ou "octet").
  * @return La taille du paquet construit en octets, ou -1 en cas d'erreur.
  */
-/*
-int tftp_build_wrq(uint8_t *buf, size_t buf_len,
-                   const char *filename, const char *mode)
-{
-    // La logique est identique à RRQ, seul l'opcode change.
-    if (!buf || !filename || !mode) return -1;
 
-    size_t fn_len = strnlen(filename, TFTP_MAX_FILENAME);
-    size_t mode_len = strnlen(mode, TFTP_MAX_MODE);
-
-    size_t need = 2 + fn_len + 1 + mode_len + 1;
-    if (need > buf_len) return -1;
-
-    // Écrit l'opcode WRQ (2).
-    if (write_u16(buf, buf_len, 0, (uint16_t)TFTP_OP_WRQ) < 0) return -1;
-
-    size_t off = 2;
-    memcpy(buf + off, filename, fn_len);
-    off += fn_len;
-    buf[off++] = 0;
-
-    memcpy(buf + off, mode, mode_len);
-    off += mode_len;
-    buf[off++] = 0;
-
-    return (int)off;
-}
-*/
-
-/* ---------- ---------- ---------- */
 int tftp_build_wrq(uint8_t *buf, size_t buf_len,
                    const char *filename, const char *mode)
 {
@@ -284,7 +255,6 @@ int tftp_build_oack(uint8_t *buf, size_t buf_len, const tftp_option_kv_t *opts, 
     }
     return (int)off;
 }
-/* ---------- ---------- ---------- */
 
 /**
  * @brief Construit un paquet de données (DATA).
@@ -388,7 +358,6 @@ int tftp_build_error(uint8_t *buf, size_t buf_len,
     return (int)need;
 }
 
-/* ---------- ---------- ---------- */
 static int parse_options(const uint8_t *buf, size_t len, size_t *off, tftp_packet_view_t *out){
     while(*off < len && out->options_count < TFTP_MAX_OPTIONS){
         char k[TFTP_MAX_OPT_KEY];
@@ -409,7 +378,6 @@ static int parse_options(const uint8_t *buf, size_t len, size_t *off, tftp_packe
     }
     return 0;
 }
-/* ---------- ---------- ---------- */
 
 /* ---------- Fonction d'analyse (unpacking) de paquets ---------- */
 

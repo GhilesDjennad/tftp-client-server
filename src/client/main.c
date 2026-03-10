@@ -74,12 +74,11 @@ int main (int argc, char *argv[]){
         return 1;
     // Fin de la condition.
     	}
-    // Rcupre le mode d'opration ('get' ou 'put') depuis le deuxime argument.
+    // Récupère le mode d'opration ('get' ou 'put') depuis le deuxième argument.
 	const char *mode = argv[1]; // c'est quelle action soit put soit get
     // Rcupre l'adresse IP du serveur depuis le troisime argument.
 	const char *server_ip = argv[2]; //l'@ip de serveur
 
-    /* ---------- ---------- ---------- */
     int want_bigfile = 0;
     int want_windowsize = 0;
     int windowsize_value = 1;
@@ -103,7 +102,6 @@ int main (int argc, char *argv[]){
         }
         break;
     }
-    /* ---------- ---------- ---------- */
 
     // Initialise le port avec la valeur par défaut du TFTP (69).
 	int port = TFTP_PORT; // 69 par défaut

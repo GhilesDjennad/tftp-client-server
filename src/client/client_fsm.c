@@ -27,8 +27,6 @@
 #include <stdbool.h>
 /* ---------- ---------- ---------- */
 
-/* ===================== WINDOWS / PIPELINE HELPERS (PUT) ===================== */
-
 #ifndef TFTP_MAX_WINDOW
 #define TFTP_MAX_WINDOW 64
 #endif
@@ -122,8 +120,6 @@ static void win_resend_from_base(const tftp_client_cfg_t *cfg,
     }
 }
 
-/* ===================== END HELPERS ===================== */
-
 // Fonction statique pour vérifier si deux adresses de pair sont identiques.
 static int same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b)
 {
@@ -169,7 +165,6 @@ static int recv_pkt(int sock, uint8_t *buf, size_t cap, struct sockaddr_in *from
     return (int)r;
 }
 
-/* ---------- ---------- ---------- */
 static uint16_t next_block(uint16_t cur, bool bigfile_enabled){
     return bigfile_enabled ? tftp_bigfile_next(cur) : tftp_std_next(cur);
 }
@@ -197,8 +192,6 @@ static int is_block_in_range(uint16_t base, uint16_t next, uint16_t b, bool bigf
     return 0;
 }
 
-/* ---------- ---------- ---------- */
-
 /* -------------------- Fonction GET (RRQ - Read Request) -------------------- */
 int tftp_client_get(const tftp_client_cfg_t *cfg,
                     const char *server_ip, int port,
@@ -220,7 +213,6 @@ int tftp_client_get(const tftp_client_cfg_t *cfg,
         return -1;
     }
 
-    /* ---------- Build RRQ (with optional options) ---------- */
     uint8_t pkt[600];
     int rrq_len;
 
@@ -465,7 +457,6 @@ int tftp_client_put(const tftp_client_cfg_t *cfg,
         return -1;
     }
 
-    /* ---------- Build WRQ (with optional options) ---------- */
     uint8_t pkt[600];
     int wrq_len;
 
@@ -522,7 +513,6 @@ int tftp_client_put(const tftp_client_cfg_t *cfg,
         return -1;
     }
 
-    /* ---------- Pipeline state ---------- */
     int window = want_windowsize ? clamp_windowsize(windowsize_value) : 1;
 
     win_slot_t win[TFTP_MAX_WINDOW];
@@ -664,6 +654,5 @@ int tftp_client_put(const tftp_client_cfg_t *cfg,
 
             next_send = next_block(next_send, bigfile_enabled);
         }
-        /* ======================================================= */
     }
 }

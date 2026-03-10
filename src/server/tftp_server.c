@@ -73,7 +73,6 @@ static int clamp_windowsize_s(int w)
     return w;
 }
 
-/* -------------------- Window/pipeline helpers for RRQ (server-side) -------------------- */
 typedef struct {
     uint16_t block;
     size_t   len;
@@ -82,7 +81,6 @@ typedef struct {
     int      used;  /* 1 si slot occupée */
 } win_slot_t;
 
-/* Forward declarations to avoid implicit declaration warnings when helpers are defined before these functions */
 static int send_pkt(int sock, const struct sockaddr_in *dst, const uint8_t *buf, size_t len);
 static uint16_t next_block(uint16_t cur, bool bigfile_enabled);
 
@@ -169,7 +167,6 @@ static int same_peer(const struct sockaddr_in *a, const struct sockaddr_in *b)
 
 static int send_pkt(int sock, const struct sockaddr_in *dst, const uint8_t *buf, size_t len)
 {
-    /* Debug: log send details */
     fprintf(stderr, "DEBUG: send_pkt sock=%d len=%zu to %s:%d\n", sock, len,
             inet_ntoa(dst->sin_addr), ntohs(dst->sin_port));
     /* Utilise sendto pour envoyer les données 'buf' de longueur 'len' à l'adresse 'dst'. */
@@ -199,7 +196,6 @@ static int build_path(char *out, size_t out_len, const char *root, const char *f
         return (snprintf(out, out_len, "%s/%s", root, filename) < (int)out_len) ? 0 : -1;
 }
 
-/* ---------- ---------- ---------- */
 static uint16_t next_block(uint16_t cur, bool bigfile_enabled){
     return bigfile_enabled ? tftp_bigfile_next(cur) : tftp_std_next(cur);
 }
@@ -297,7 +293,6 @@ static int server_send_oack_and_wait_ack0(const tftp_server_cfg_t *cfg,
         }
     }
 }
-/* ---------- ---------- ---------- */
 
 static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct sockaddr_in *client, 
                      const char *filename, bool bigfile_enabled, bool windowsize_enabled, int window)
@@ -356,7 +351,6 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         }
     }
 
-    /* Debug: show client and local session ports before sending DATA */
     {
         struct sockaddr_in local;
         socklen_t llen = sizeof(local);
@@ -369,7 +363,6 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
         }
     }
 
-    /* Implement windowed/pipelined send for RRQ when windowsize is enabled */
     int win_cap = windowsize_enabled ? clamp_windowsize_s(window) : 1;
 
     win_slot_t win[TFTP_MAX_WINDOW];
@@ -381,7 +374,6 @@ static int serve_rrq(const tftp_server_cfg_t *cfg, int sess_sock, const struct s
     uint16_t eof_block = 0;
     int retries = 0;
 
-    /* file reads are sequential: we read ahead as we send */
     while (1) {
         /* Remplir la fenêtre */
         while (!eof_sent) {

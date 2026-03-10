@@ -1,9 +1,5 @@
 # TFTP Client-Server Implementation in C
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C Standard](https://img.shields.io/badge/C-C11-green.svg)](https://en.wikipedia.org/wiki/C11_(C_standard_revision))
-[![RFC 1350](https://img.shields.io/badge/RFC-1350-orange.svg)](https://www.rfc-editor.org/rfc/rfc1350)
-
 A complete implementation of the **Trivial File Transfer Protocol (TFTP)** in C, following **RFC 1350** with extensions from **RFC 2347** and **RFC 7440**.
 
 This project implements a fully functional TFTP client and server with support for large file transfers, concurrent connections, and optimized pipelining.
@@ -130,23 +126,23 @@ Start the TFTP server:
 #### Download a file (GET)
 
 ```bash
-./build/tftp_client get <server_ip> <port> <remote_file> <local_file> [options]
+./build/tftp_client get <server_ip> <remote_file> <local_file> <port> [options]
 ```
 
 **Example:**
 ```bash
-./build/tftp_client get 127.0.0.1 6969 remote.txt local.txt
+./build/tftp_client get 127.0.0.1 remote.txt local.txt 6969
 ```
 
 #### Upload a file (PUT)
 
 ```bash
-./build/tftp_client put <server_ip> <port> <local_file> <remote_file> [options]
+./build/tftp_client put <server_ip> <local_file> <remote_file> <port> [options]
 ```
 
 **Example:**
 ```bash
-./build/tftp_client put 127.0.0.1 6969 local.txt remote.txt
+./build/tftp_client put 127.0.0.1 local.txt remote.txt 6969
 ```
 
 #### Client Options
@@ -160,13 +156,13 @@ Start the TFTP server:
 
 ```bash
 # Large file transfer
-./build/tftp_client get 127.0.0.1 6969 bigfile.bin output.bin --bigfile
+./build/tftp_client get 127.0.0.1 bigfile.bin output.bin 6969 --bigfile
 
 # Optimized transfer with pipelining
-./build/tftp_client get 127.0.0.1 6969 file.bin output.bin --windowsize 8
+./build/tftp_client get 127.0.0.1 file.bin output.bin 6969 --windowsize 8
 
 # Combined options
-./build/tftp_client get 127.0.0.1 6969 huge.bin output.bin --bigfile --windowsize 16
+./build/tftp_client get 127.0.0.1 huge.bin output.bin 6969 --bigfile --windowsize 16
 ```
 
 ---
@@ -177,19 +173,19 @@ Start the TFTP server:
 
 **Problem:** Standard TFTP uses 16-bit block numbers, limiting transfers to:
 ```
-65,535 blocks × 512 bytes = ~32 MB
+65535 blocks × 512 bytes = ~32 MB
 ```
 
 **Solution:** The bigfile option implements block number rollover, allowing unlimited file sizes.
 
 **How it works:**
-1. Client includes `bigfile=1` in RRQ/WRQ
+1. Client includes `bigfile = 1` in RRQ/WRQ
 2. Server responds with OACK
 3. Block numbers roll over from 65535 to 1
 
 **Usage:**
 ```bash
-./build/tftp_client get 127.0.0.1 6969 large.iso output.iso --bigfile
+./build/tftp_client get 127.0.0.1 large.iso output.iso 6969 --bigfile
 ```
 
 ---
@@ -203,7 +199,7 @@ DATA(1) → ACK(1) → DATA(2) → ACK(2) → ...
 
 **Solution:** Pipeline multiple DATA packets before waiting for ACK.
 
-**Example with windowsize=4:**
+**Example with windowsize = 4:**
 ```
 DATA(1)
 DATA(2)
@@ -217,11 +213,6 @@ DATA(4)
 - 🚀 Reduced latency
 - 📈 Higher throughput
 - ⚡ Better performance on high-latency networks
-
-**Usage:**
-```bash
-./build/tftp_client get 127.0.0.1 6969 file.bin out.bin --windowsize 8
-```
 
 ---
 
@@ -264,8 +255,8 @@ dd if=/dev/urandom of=/tmp/tftp_root/large.bin bs=1M count=40
 ### Test GET operation
 
 ```bash
-./build/tftp_client get 127.0.0.1 6969 small.txt downloaded.txt
-diff /tmp/tftp_root/small.txt downloaded.txt && echo "✅ GET test passed"
+./build/tftp_client get 127.0.0.1 small.txt downloaded.txt 6969
+diff /tmp/tftp_root/small.txt downloaded.txt && echo "GET test passed"
 ```
 
 ---
@@ -274,7 +265,7 @@ diff /tmp/tftp_root/small.txt downloaded.txt && echo "✅ GET test passed"
 
 ```bash
 echo "Upload test" > upload.txt
-./build/tftp_client put 127.0.0.1 6969 upload.txt uploaded.txt
+./build/tftp_client put 127.0.0.1 upload.txt uploaded.txt 6969
 diff upload.txt /tmp/tftp_root/uploaded.txt && echo "PUT test passed"
 ```
 
@@ -283,7 +274,7 @@ diff upload.txt /tmp/tftp_root/uploaded.txt && echo "PUT test passed"
 ### Test Bigfile option
 
 ```bash
-./build/tftp_client get 127.0.0.1 6969 large.bin output.bin --bigfile
+./build/tftp_client get 127.0.0.1 large.bin output.bin 6969 --bigfile
 cmp /tmp/tftp_root/large.bin output.bin && echo "Bigfile test passed"
 ```
 
@@ -292,7 +283,7 @@ cmp /tmp/tftp_root/large.bin output.bin && echo "Bigfile test passed"
 ### Test Windowsize option
 
 ```bash
-./build/tftp_client get 127.0.0.1 6969 medium.bin output.bin --windowsize 8
+./build/tftp_client get 127.0.0.1 medium.bin output.bin 6969 --windowsize 8
 cmp /tmp/tftp_root/medium.bin output.bin && echo "Windowsize test passed"
 ```
 
@@ -338,7 +329,7 @@ Client                    Server
    |---- ACK(1) ------------>|
    |<---- DATA(2) -----------|
    |---- ACK(2) ------------>|
-   |         ...              |
+   |         ...             |
    |<---- DATA(N) <512 ------|  (last block)
    |---- ACK(N) ------------>|
 ```
@@ -353,7 +344,7 @@ Client                    Server
    |<---- ACK(1) ------------|
    |---- DATA(2) ----------->|
    |<---- ACK(2) ------------|
-   |         ...              |
+   |         ...             |
    |---- DATA(N) <512 ------>|  (last block)
    |<---- ACK(N) ------------|
 ```
@@ -385,10 +376,4 @@ Client                    Server
 ## 👨‍💻 Author
 
 **Ghiles Djennad**
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
