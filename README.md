@@ -17,9 +17,9 @@ This project implements a fully functional TFTP client and server with support f
   - [Client](#client)
 - [Protocol Extensions](#-protocol-extensions)
 - [Testing](#-testing)
+- [Security Features](#-security-features)
 - [Technical Details](#-technical-details)
 - [References](#-references)
-- [License](#-license)
 
 ---
 
@@ -49,8 +49,7 @@ tftp-client-server/
 │
 ├── include/
 │   ├── tftp.h              # Protocol definitions and structures
-│   ├── net.h               # Network utilities
-│   └── util.h              # Helper functions
+│   └── net.h               # Network utilities
 │
 ├── src/
 │   ├── client/
@@ -68,8 +67,9 @@ tftp-client-server/
 │
 ├── build/                  # Compiled binaries
 ├── tests/                  # Test files
+├── TFTP_FILES/             # Default folder served by the server
+├── rfc/                    # Bigfile option draft
 ├── Makefile
-├── LICENSE
 └── README.md
 ```
 
@@ -116,7 +116,14 @@ build/tftp_client
 Start the TFTP server:
 
 ```bash
-./build/tftp_server /path/to/files 6969
+./build/tftp_server [port] [root_dir]
+```
+
+Both arguments are optional. By default, the server listens on port 69 (which usually requires root privileges on Linux) and serves the `./TFTP_FILES` folder.
+
+**Example:**
+```bash
+./build/tftp_server 6969 /path/to/files
 ```
 
 ---
@@ -250,6 +257,14 @@ dd if=/dev/urandom of=/tmp/tftp_root/medium.bin bs=1024 count=600
 dd if=/dev/urandom of=/tmp/tftp_root/large.bin bs=1M count=40
 ```
 
+### Start the server
+
+In a separate terminal, serve this folder on port 6969:
+
+```bash
+./build/tftp_server 6969 /tmp/tftp_root
+```
+
 ---
 
 ### Test GET operation
@@ -292,15 +307,13 @@ cmp /tmp/tftp_root/medium.bin output.bin && echo "Windowsize test passed"
 ### Test concurrent access
 
 ```bash
-# Terminal 1
-./build/tftp_client get 127.0.0.1 6969 large.bin out1.bin --windowsize 4 &
+# Two downloads of the same file at the same time
+./build/tftp_client get 127.0.0.1 large.bin out1.bin 6969 --bigfile --windowsize 4 &
+./build/tftp_client get 127.0.0.1 large.bin out2.bin 6969 --bigfile --windowsize 4 &
 
-# Terminal 2
-./build/tftp_client get 127.0.0.1 6969 large.bin out2.bin --windowsize 4 &
-
-# Wait for completion
+# Wait for both to finish, then check the files
 wait
-echo "Concurrent GET test passed"
+cmp /tmp/tftp_root/large.bin out1.bin && cmp /tmp/tftp_root/large.bin out2.bin && echo "Concurrent GET test passed"
 ```
 
 ---
@@ -376,4 +389,3 @@ Client                    Server
 ## 👨‍💻 Author
 
 **Ghiles Djennad**
-
